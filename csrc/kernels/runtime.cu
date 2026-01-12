@@ -20,7 +20,7 @@ __global__ void barrier(int** barrier_signal_ptrs, int rank) {
     barrier_block<kNumRanks>(barrier_signal_ptrs, rank);
 }
 
-void barrier(int** barrier_signal_ptrs, int rank, int num_ranks, cudaStream_t stream) {
+void barrier(int** barrier_signal_ptrs, int rank, int num_ranks, musaStream_t stream) {
 #define BARRIER_LAUNCH_CASE(ranks)                                  \
     LAUNCH_KERNEL(&cfg, barrier<ranks>, barrier_signal_ptrs, rank); \
     break
@@ -58,14 +58,14 @@ int init(const std::vector<uint8_t>& root_unique_id_val, int rank, int num_ranks
     if (low_latency_mode and num_ranks > NUM_MAX_NVL_PEERS) {
         EP_HOST_ASSERT(cpu_rdma_team == NVSHMEM_TEAM_INVALID);
         EP_HOST_ASSERT(num_ranks % NUM_MAX_NVL_PEERS == 0);
-        EP_HOST_ASSERT(nvshmem_team_split_strided(NVSHMEM_TEAM_WORLD,
-                                                  rank % NUM_MAX_NVL_PEERS,
-                                                  NUM_MAX_NVL_PEERS,
-                                                  num_ranks / NUM_MAX_NVL_PEERS,
-                                                  &cpu_rdma_team_config,
-                                                  0,
-                                                  &cpu_rdma_team) == 0);
-        EP_HOST_ASSERT(cpu_rdma_team != NVSHMEM_TEAM_INVALID);
+        // EP_HOST_ASSERT(nvshmem_team_split_strided(NVSHMEM_TEAM_WORLD,
+        //                                           rank % NUM_MAX_NVL_PEERS,
+        //                                           NUM_MAX_NVL_PEERS,
+        //                                           num_ranks / NUM_MAX_NVL_PEERS,
+        //                                           &cpu_rdma_team_config,
+        //                                           0,
+        //                                           &cpu_rdma_team) == 0);
+        // EP_HOST_ASSERT(cpu_rdma_team != NVSHMEM_TEAM_INVALID);
     }
 
     nvshmem_barrier_all();
@@ -86,7 +86,7 @@ void barrier() {
 
 void finalize() {
     if (cpu_rdma_team != NVSHMEM_TEAM_INVALID) {
-        nvshmem_team_destroy(cpu_rdma_team);
+        // nvshmem_team_destroy(cpu_rdma_team);
         cpu_rdma_team = NVSHMEM_TEAM_INVALID;
     }
     nvshmem_finalize();

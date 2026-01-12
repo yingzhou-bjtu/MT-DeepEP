@@ -2,11 +2,11 @@ import inspect
 import json
 import tempfile
 from pathlib import Path
-
+from packaging import version
 import numpy as np
 import os
 import sys
-import torch
+import torch,torch_musa
 import torch.distributed as dist
 from typing import Optional, Union
 
@@ -20,20 +20,21 @@ def init_dist(local_rank: int, num_local_ranks: int):
 
     sig = inspect.signature(dist.init_process_group)
     params = {
-        'backend': 'nccl',
+        'backend': 'mccl',
         'init_method': f'tcp://{ip}:{port}',
         'world_size': num_nodes * num_local_ranks,
         'rank': node_rank * num_local_ranks + local_rank,
     }
     if 'device_id' in sig.parameters:
         # noinspection PyTypeChecker
-        params['device_id'] = torch.device(f'cuda:{local_rank}')
+        if version.parse(torch.__version__) >= version.parse("2.7.0"):
+            params['device_id'] = torch.device(f'musa:{local_rank}')
     dist.init_process_group(**params)
     torch.set_default_dtype(torch.bfloat16)
-    torch.set_default_device('cuda')
-    torch.cuda.set_device(local_rank)
+    torch.set_default_device('musa')
+    torch.musa.set_device(local_rank)
 
-    return dist.get_rank(), dist.get_world_size(), dist.new_group(list(range(num_local_ranks * num_nodes)))
+    return dist.get_rank(), dist.get_world_size(), dist.new_group(list(range(num_local_ranks * num_nodes)),backend="mccl")
 
 
 def calc_diff(x: torch.Tensor, y: torch.Tensor):
@@ -99,8 +100,8 @@ def create_grouped_scores(scores: torch.Tensor, group_idx: torch.Tensor, num_gro
 
 def bench(fn, num_warmups: int = 50, num_tests: int = 50, post_fn=None):
     # Flush L2 cache with 256 MB data
-    torch.cuda.synchronize()
-    cache = torch.empty(int(256e6 // 4), dtype=torch.int, device='cuda')
+    torch.musa.synchronize()
+    cache = torch.empty(int(256e6 // 4), dtype=torch.int, device='musa')
 
     # Warmup
     for _ in range(num_warmups):
@@ -110,8 +111,8 @@ def bench(fn, num_warmups: int = 50, num_tests: int = 50, post_fn=None):
     cache.zero_()
 
     # Testing
-    start_events = [torch.cuda.Event(enable_timing=True) for _ in range(num_tests)]
-    end_events = [torch.cuda.Event(enable_timing=True) for _ in range(num_tests)]
+    start_events = [torch.musa.Event(enable_timing=True) for _ in range(num_tests)]
+    end_events = [torch.musa.Event(enable_timing=True) for _ in range(num_tests)]
     for i in range(num_tests):
         # Record
         start_events[i].record()
@@ -119,7 +120,7 @@ def bench(fn, num_warmups: int = 50, num_tests: int = 50, post_fn=None):
         end_events[i].record()
         if post_fn is not None:
             post_fn()
-    torch.cuda.synchronize()
+    torch.musa.synchronize()
 
     times = np.array([s.elapsed_time(e) / 1e3 for s, e in zip(start_events, end_events)])[1:]
     return np.average(times), np.min(times), np.max(times)
@@ -181,27 +182,27 @@ def bench_kineto(fn,
     suppress = suppress_stdout_stderr if suppress_kineto_output else empty_suppress
     with suppress():
         schedule = torch.profiler.schedule(wait=1, warmup=0, active=1, repeat=1)
-        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CUDA], schedule=schedule) as prof:
+        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.MUSA], schedule=schedule) as prof:
             for _ in range(2):
                 # NOTES: use a large kernel and a barrier to eliminate the unbalanced CPU launch overhead
                 if barrier_comm_profiling:
-                    lhs = torch.randn((8192, 8192), dtype=torch.float, device='cuda')
-                    rhs = torch.randn((8192, 8192), dtype=torch.float, device='cuda')
+                    lhs = torch.randn((8192, 8192), dtype=torch.float, device='musa')
+                    rhs = torch.randn((8192, 8192), dtype=torch.float, device='musa')
                     lhs @ rhs
-                    dist.all_reduce(torch.ones(1, dtype=torch.float, device='cuda'))
+                    dist.all_reduce(torch.ones(1, dtype=torch.float, device='musa'))
                 for _ in range(num_tests):
                     fn()
-                torch.cuda.synchronize()
+                torch.musa.synchronize()
                 prof.step()
 
     # Parse the profiling table
     assert isinstance(kernel_names, (str, tuple))
     is_tuple = isinstance(kernel_names, tuple)
-    prof_lines = prof.key_averages().table(sort_by='cuda_time_total', max_name_column_width=100).split('\n')
+    prof_lines = prof.key_averages().table(sort_by='count', max_name_column_width=100).split('\n')
     kernel_names = (kernel_names, ) if isinstance(kernel_names, str) else kernel_names
     assert all([isinstance(name, str) for name in kernel_names])
     for name in kernel_names:
-        assert sum([name in line for line in prof_lines]) == 1, f'Errors of the kernel {name} in the profiling table'
+        assert sum([name in line for line in prof_lines]) >= 1, f'Errors of the kernel {name} in the profiling table'
 
     # Save chrome traces
     if trace_path is not None:

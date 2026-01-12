@@ -1,8 +1,8 @@
 #include "deep_ep.hpp"
 
-#include <ATen/cuda/CUDAContext.h>
-#include <ATen/cuda/CUDADataType.h>
-#include <cuda_runtime.h>
+#include <chrono>
+#include <cstdlib>
+#include <musa_runtime.h>
 #include <pybind11/functional.h>
 #include <torch/python.h>
 
@@ -13,30 +13,30 @@
 #include "kernels/configs.cuh"
 
 namespace shared_memory {
-void cu_mem_set_access_all(void* ptr, size_t size) {
+void mu_mem_set_access_all(void* ptr, size_t size) {
     int device_count;
-    CUDA_CHECK(cudaGetDeviceCount(&device_count));
+    MUSA_CHECK(musaGetDeviceCount(&device_count));
 
-    CUmemAccessDesc access_desc[device_count];
+    MUmemAccessDesc access_desc[device_count];
     for (int idx = 0; idx < device_count; ++idx) {
-        access_desc[idx].location.type = CU_MEM_LOCATION_TYPE_DEVICE;
+        access_desc[idx].location.type = MU_MEM_LOCATION_TYPE_DEVICE;
         access_desc[idx].location.id = idx;
-        access_desc[idx].flags = CU_MEM_ACCESS_FLAGS_PROT_READWRITE;
+        access_desc[idx].flags = MU_MEM_ACCESS_FLAGS_PROT_READWRITE;
     }
 
-    CU_CHECK(cuMemSetAccess((CUdeviceptr)ptr, size, access_desc, device_count));
+    MU_CHECK(muMemSetAccess((MUdeviceptr)ptr, size, access_desc, device_count));
 }
 
-void cu_mem_free(void* ptr) {
-    CUmemGenericAllocationHandle handle;
-    CU_CHECK(cuMemRetainAllocationHandle(&handle, ptr));
+void mu_mem_free(void* ptr) {
+    MUmemGenericAllocationHandle handle;
+    MU_CHECK(muMemRetainAllocationHandle(&handle, ptr));
 
     size_t size = 0;
-    CU_CHECK(cuMemGetAddressRange(NULL, &size, (CUdeviceptr)ptr));
+    MU_CHECK(muMemGetAddressRange(NULL, &size, (MUdeviceptr)ptr));
 
-    CU_CHECK(cuMemUnmap((CUdeviceptr)ptr, size));
-    CU_CHECK(cuMemAddressFree((CUdeviceptr)ptr, size));
-    CU_CHECK(cuMemRelease(handle));
+    MU_CHECK(muMemUnmap((MUdeviceptr)ptr, size));
+    MU_CHECK(muMemAddressFree((MUdeviceptr)ptr, size));
+    MU_CHECK(muMemRelease(handle));
 }
 
 size_t get_size_align_to_granularity(size_t size_raw, size_t granularity) {
@@ -50,52 +50,52 @@ SharedMemoryAllocator::SharedMemoryAllocator(bool use_fabric) : use_fabric(use_f
 
 void SharedMemoryAllocator::malloc(void** ptr, size_t size_raw) {
     if (use_fabric) {
-        CUdevice device;
-        CU_CHECK(cuCtxGetDevice(&device));
+        MUdevice device;
+        MU_CHECK(muCtxGetDevice(&device));
 
-        CUmemAllocationProp prop = {};
-        prop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
-        prop.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
-        prop.requestedHandleTypes = CU_MEM_HANDLE_TYPE_FABRIC;
+        MUmemAllocationProp prop = {};
+        prop.type = MU_MEM_ALLOCATION_TYPE_PINNED;
+        prop.location.type = MU_MEM_LOCATION_TYPE_DEVICE;
+        prop.requestedHandleTypes = MU_MEM_HANDLE_TYPE_FABRIC;
         prop.location.id = device;
 
         size_t granularity = 0;
-        CU_CHECK(cuMemGetAllocationGranularity(&granularity, &prop, CU_MEM_ALLOC_GRANULARITY_MINIMUM));
+        MU_CHECK(muMemGetAllocationGranularity(&granularity, &prop, MU_MEM_ALLOC_GRANULARITY_MINIMUM));
 
         size_t size = get_size_align_to_granularity(size_raw, granularity);
 
-        CUmemGenericAllocationHandle handle;
-        CU_CHECK(cuMemCreate(&handle, size, &prop, 0));
+        MUmemGenericAllocationHandle handle;
+        MU_CHECK(muMemCreate(&handle, size, &prop, 0));
 
-        CU_CHECK(cuMemAddressReserve((CUdeviceptr*)ptr, size, granularity, 0, 0));
-        CU_CHECK(cuMemMap((CUdeviceptr)*ptr, size, 0, handle, 0));
-        cu_mem_set_access_all(*ptr, size);
+        MU_CHECK(muMemAddressReserve((MUdeviceptr*)ptr, size, granularity, 0, 0));
+        MU_CHECK(muMemMap((MUdeviceptr)*ptr, size, 0, handle, 0));
+        mu_mem_set_access_all(*ptr, size);
     } else {
-        CUDA_CHECK(cudaMalloc(ptr, size_raw));
+        MUSA_CHECK(musaMalloc(ptr, size_raw));
     }
 }
 
 void SharedMemoryAllocator::free(void* ptr) {
     if (use_fabric) {
-        cu_mem_free(ptr);
+        mu_mem_free(ptr);
     } else {
-        CUDA_CHECK(cudaFree(ptr));
+        MUSA_CHECK(musaFree(ptr));
     }
 }
 
 void SharedMemoryAllocator::get_mem_handle(MemHandle* mem_handle, void* ptr) {
     size_t size = 0;
-    CU_CHECK(cuMemGetAddressRange(NULL, &size, (CUdeviceptr)ptr));
+    MU_CHECK(muMemGetAddressRange(NULL, &size, (MUdeviceptr)ptr));
 
     mem_handle->size = size;
 
     if (use_fabric) {
-        CUmemGenericAllocationHandle handle;
-        CU_CHECK(cuMemRetainAllocationHandle(&handle, ptr));
+        MUmemGenericAllocationHandle handle;
+        MU_CHECK(muMemRetainAllocationHandle(&handle, ptr));
 
-        CU_CHECK(cuMemExportToShareableHandle(&mem_handle->inner.cu_mem_fabric_handle, handle, CU_MEM_HANDLE_TYPE_FABRIC, 0));
+        MU_CHECK(muMemExportToShareableHandle(&mem_handle->inner.mu_mem_fabric_handle, handle, MU_MEM_HANDLE_TYPE_FABRIC, 0));
     } else {
-        CUDA_CHECK(cudaIpcGetMemHandle(&mem_handle->inner.cuda_ipc_mem_handle, ptr));
+        MUSA_CHECK(musaIpcGetMemHandle(&mem_handle->inner.musa_ipc_mem_handle, ptr));
     }
 }
 
@@ -103,25 +103,44 @@ void SharedMemoryAllocator::open_mem_handle(void** ptr, MemHandle* mem_handle) {
     if (use_fabric) {
         size_t size = mem_handle->size;
 
-        CUmemGenericAllocationHandle handle;
-        CU_CHECK(cuMemImportFromShareableHandle(&handle, &mem_handle->inner.cu_mem_fabric_handle, CU_MEM_HANDLE_TYPE_FABRIC));
+        MUmemGenericAllocationHandle handle;
+        MU_CHECK(muMemImportFromShareableHandle(&handle, &mem_handle->inner.mu_mem_fabric_handle, MU_MEM_HANDLE_TYPE_FABRIC));
 
-        CU_CHECK(cuMemAddressReserve((CUdeviceptr*)ptr, size, 0, 0, 0));
-        CU_CHECK(cuMemMap((CUdeviceptr)*ptr, size, 0, handle, 0));
-        cu_mem_set_access_all(*ptr, size);
+        MU_CHECK(muMemAddressReserve((MUdeviceptr*)ptr, size, 0, 0, 0));
+        MU_CHECK(muMemMap((MUdeviceptr)*ptr, size, 0, handle, 0));
+        mu_mem_set_access_all(*ptr, size);
     } else {
-        CUDA_CHECK(cudaIpcOpenMemHandle(ptr, mem_handle->inner.cuda_ipc_mem_handle, cudaIpcMemLazyEnablePeerAccess));
+        MUSA_CHECK(musaIpcOpenMemHandle(ptr, mem_handle->inner.musa_ipc_mem_handle, musaIpcMemLazyEnablePeerAccess));
     }
 }
 
 void SharedMemoryAllocator::close_mem_handle(void* ptr) {
     if (use_fabric) {
-        cu_mem_free(ptr);
+        mu_mem_free(ptr);
     } else {
-        CUDA_CHECK(cudaIpcCloseMemHandle(ptr));
+        MUSA_CHECK(musaIpcCloseMemHandle(ptr));
     }
 }
 }  // namespace shared_memory
+
+namespace {
+
+int get_cpu_poll_timeout_ms() {
+    static const int timeout_ms = []() {
+        constexpr int kDefaultTimeoutMs = 200000;
+        const char* env = std::getenv("DEEPEP_CPU_POLL_TIMEOUT");
+        if (env == nullptr || env[0] == '\0')
+            return kDefaultTimeoutMs;
+        char* end = nullptr;
+        const long parsed = std::strtol(env, &end, 10);
+        if (end == env || parsed <= 0)
+            return kDefaultTimeoutMs;
+        return static_cast<int>(parsed);
+    }();
+    return timeout_ms;
+}
+
+}  // namespace
 
 namespace deep_ep {
 
@@ -132,7 +151,12 @@ Buffer::Buffer(int rank,
                bool low_latency_mode,
                bool explicitly_destroy,
                bool enable_shrink,
-               bool use_fabric)
+               bool use_fabric,
+               bool use_ace,
+               uint32_t num_ace_buffer,
+               uint64_t token_num,
+               uint64_t hidden_size,
+               uint64_t num_topk)
     : rank(rank),
       num_ranks(num_ranks),
       num_nvl_bytes(num_nvl_bytes),
@@ -140,8 +164,13 @@ Buffer::Buffer(int rank,
       enable_shrink(enable_shrink),
       low_latency_mode(low_latency_mode),
       explicitly_destroy(explicitly_destroy),
-      comm_stream(at::cuda::getStreamFromPool(true)),
-      shared_memory_allocator(use_fabric) {
+      comm_stream(at::musa::getStreamFromPool(true)),
+      shared_memory_allocator(use_fabric),
+      use_ace(use_ace and num_ranks <= NUM_MAX_NVL_PEERS),
+      num_ace_buffer(num_ace_buffer),
+      alloc_token_num(token_num),
+      alloc_hidden_size(hidden_size),
+      alloc_num_topk(num_topk) {
     // Metadata memory
     int64_t barrier_signal_bytes = NUM_MAX_NVL_PEERS * sizeof(int);
     int64_t buffer_ptr_bytes = NUM_MAX_NVL_PEERS * sizeof(void*);
@@ -161,7 +190,7 @@ Buffer::Buffer(int rank,
         EP_HOST_ASSERT(num_ranks > NUM_MAX_NVL_PEERS or low_latency_mode);
 
     // Get ranks
-    CUDA_CHECK(cudaGetDevice(&device_id));
+    MUSA_CHECK(musaGetDevice(&device_id));
     rdma_rank = rank / NUM_MAX_NVL_PEERS, nvl_rank = rank % NUM_MAX_NVL_PEERS;
     num_rdma_ranks = std::max(1, num_ranks / NUM_MAX_NVL_PEERS), num_nvl_ranks = std::min(num_ranks, NUM_MAX_NVL_PEERS);
 #ifdef DISABLE_NVSHMEM
@@ -169,8 +198,8 @@ Buffer::Buffer(int rank,
 #endif
 
     // Get device info
-    cudaDeviceProp device_prop = {};
-    CUDA_CHECK(cudaGetDeviceProperties(&device_prop, device_id));
+    musaDeviceProp device_prop = {};
+    MUSA_CHECK(musaGetDeviceProperties(&device_prop, device_id));
     num_device_sms = device_prop.multiProcessorCount;
 
     // Number of per-channel bytes cannot be large
@@ -190,29 +219,59 @@ Buffer::Buffer(int rank,
             reinterpret_cast<int**>(static_cast<uint8_t*>(buffer_ptrs[nvl_rank]) + num_nvl_bytes + barrier_signal_bytes + buffer_ptr_bytes);
 
         // No need to synchronize, will do a full device sync during `sync`
-        CUDA_CHECK(cudaMemsetAsync(barrier_signal_ptrs[nvl_rank], 0, barrier_signal_bytes, comm_stream));
+        MUSA_CHECK(musaMemsetAsync(barrier_signal_ptrs[nvl_rank], 0, barrier_signal_bytes, comm_stream));
     }
 
     // Create 32 MiB workspace
-    CUDA_CHECK(cudaMalloc(&workspace, NUM_WORKSPACE_BYTES));
-    CUDA_CHECK(cudaMemsetAsync(workspace, 0, NUM_WORKSPACE_BYTES, comm_stream));
+    MUSA_CHECK(musaMalloc(&workspace, NUM_WORKSPACE_BYTES));
+    MUSA_CHECK(musaMemsetAsync(workspace, 0, NUM_WORKSPACE_BYTES, comm_stream));
 
     // MoE counter
-    CUDA_CHECK(cudaMallocHost(&moe_recv_counter, sizeof(int64_t), cudaHostAllocMapped));
-    CUDA_CHECK(cudaHostGetDevicePointer(&moe_recv_counter_mapped, const_cast<int*>(moe_recv_counter), 0));
+    MUSA_CHECK(musaMallocHost(&moe_recv_counter, sizeof(int64_t), musaHostAllocMapped));
+    MUSA_CHECK(musaHostGetDevicePointer(&moe_recv_counter_mapped, const_cast<int*>(moe_recv_counter), 0));
     *moe_recv_counter = -1;
 
     // MoE expert-level counter
-    CUDA_CHECK(cudaMallocHost(&moe_recv_expert_counter, sizeof(int) * NUM_MAX_LOCAL_EXPERTS, cudaHostAllocMapped));
-    CUDA_CHECK(cudaHostGetDevicePointer(&moe_recv_expert_counter_mapped, const_cast<int*>(moe_recv_expert_counter), 0));
+    MUSA_CHECK(musaMallocHost(&moe_recv_expert_counter, sizeof(int) * NUM_MAX_LOCAL_EXPERTS, musaHostAllocMapped));
+    MUSA_CHECK(musaHostGetDevicePointer(&moe_recv_expert_counter_mapped, const_cast<int*>(moe_recv_expert_counter), 0));
     for (int i = 0; i < NUM_MAX_LOCAL_EXPERTS; ++i)
         moe_recv_expert_counter[i] = -1;
 
     // MoE RDMA-level counter
     if (num_rdma_ranks > 0) {
-        CUDA_CHECK(cudaMallocHost(&moe_recv_rdma_counter, sizeof(int), cudaHostAllocMapped));
-        CUDA_CHECK(cudaHostGetDevicePointer(&moe_recv_rdma_counter_mapped, const_cast<int*>(moe_recv_rdma_counter), 0));
+        MUSA_CHECK(musaMallocHost(&moe_recv_rdma_counter, sizeof(int), musaHostAllocMapped));
+        MUSA_CHECK(musaHostGetDevicePointer(&moe_recv_rdma_counter_mapped, const_cast<int*>(moe_recv_rdma_counter), 0));
         *moe_recv_rdma_counter = -1;
+    }
+
+    if (use_ace) {
+        MUSA_CHECK(musaMallocHost(&global_stride, sizeof(int) * NUM_MAX_NVL_PEERS * NUM_MAX_NVL_PEERS, musaHostAllocMapped));
+        MUSA_CHECK(musaHostGetDevicePointer(&global_stride_mapped, const_cast<int*>(global_stride), 0));
+        for (int i = 0; i < NUM_MAX_NVL_PEERS * NUM_MAX_NVL_PEERS; i++)
+        {
+            global_stride[i] = 0;
+        }
+
+        // Allocate workspace for make_row_id_map kernel
+        // Max size: 256K elements * sizeof(int) = 1 MB per buffer
+        constexpr size_t MAX_WORKSPACE_ELEMENTS = 128 * 1024;
+        constexpr size_t MAX_SCAN_BLOCKS = 1024;
+        constexpr size_t TOTAL_WORKSPACE_SIZE = 512 * 1024;
+
+        row_id_workspace_capacity = MAX_WORKSPACE_ELEMENTS;
+        row_id_scan_buffer_capacity = MAX_SCAN_BLOCKS;
+
+        // Allocate single large buffer for all workspace needs
+        MUSA_CHECK(musaMalloc(&row_id_workspace, row_id_workspace_capacity * sizeof(int)));
+        MUSA_CHECK(musaMalloc(&row_id_workspace_prefix, TOTAL_WORKSPACE_SIZE * sizeof(int)));
+        MUSA_CHECK(musaMemset(row_id_workspace, 0, row_id_workspace_capacity * sizeof(int)));
+        MUSA_CHECK(musaMemset(row_id_workspace_prefix, 0, TOTAL_WORKSPACE_SIZE * sizeof(int)));
+
+        // Use fixed offsets within workspace_prefix buffer for block_sums and block_prefix
+        // This avoids separate malloc/free operations
+        row_id_block_sums = row_id_workspace_prefix + MAX_WORKSPACE_ELEMENTS;
+        row_id_block_prefix = row_id_workspace_prefix + MAX_WORKSPACE_ELEMENTS + MAX_SCAN_BLOCKS;
+        ace_dispatcher = new IntranodeAceAlltoallDispatcher(rank, num_ranks);
     }
 }
 
@@ -264,12 +323,18 @@ pybind11::bytearray Buffer::get_local_nvshmem_unique_id() const {
 #endif
 }
 
+pybind11::bytearray Buffer::get_ace_unique_id() const {
+    mcclUniqueId id;
+    CHECK_MCCL(mcclGetUniqueId(&id));
+    return pybind11::bytearray(reinterpret_cast<const char*>(&id), sizeof(id));
+}
+
 torch::Tensor Buffer::get_local_buffer_tensor(const pybind11::object& dtype, int64_t offset, bool use_rdma_buffer) const {
     torch::ScalarType casted_dtype = torch::python::detail::py_object_to_dtype(dtype);
     auto element_bytes = static_cast<int64_t>(elementSize(casted_dtype));
     auto base_ptr = static_cast<uint8_t*>(use_rdma_buffer ? rdma_buffer_ptr : buffer_ptrs[nvl_rank]) + offset;
     auto num_bytes = use_rdma_buffer ? num_rdma_bytes : num_nvl_bytes;
-    return torch::from_blob(base_ptr, num_bytes / element_bytes, torch::TensorOptions().dtype(casted_dtype).device(at::kCUDA));
+    return torch::from_blob(base_ptr, num_bytes / element_bytes, torch::TensorOptions().dtype(casted_dtype).device(at::kMUSA));
 }
 
 torch::Stream Buffer::get_comm_stream() const {
@@ -280,12 +345,12 @@ void Buffer::destroy() {
     EP_HOST_ASSERT(not destroyed);
 
     // Synchronize
-    CUDA_CHECK(cudaDeviceSynchronize());
+    MUSA_CHECK(musaDeviceSynchronize());
 
     if (num_nvl_bytes > 0) {
         // Barrier
         intranode::barrier(barrier_signal_ptrs_gpu, nvl_rank, num_nvl_ranks, comm_stream);
-        CUDA_CHECK(cudaDeviceSynchronize());
+        MUSA_CHECK(musaDeviceSynchronize());
 
         // Close remote IPC
         if (is_available()) {
@@ -301,7 +366,7 @@ void Buffer::destroy() {
     // Free NVSHMEM
 #ifndef DISABLE_NVSHMEM
     if (is_available() and num_rdma_bytes > 0) {
-        CUDA_CHECK(cudaDeviceSynchronize());
+        MUSA_CHECK(musaDeviceSynchronize());
         internode::barrier();
         internode::free(rdma_buffer_ptr);
         if (enable_shrink) {
@@ -313,11 +378,24 @@ void Buffer::destroy() {
 #endif
 
     // Free workspace and MoE counter
-    CUDA_CHECK(cudaFree(workspace));
-    CUDA_CHECK(cudaFreeHost(const_cast<int*>(moe_recv_counter)));
+    MUSA_CHECK(musaFree(workspace));
+    MUSA_CHECK(musaFreeHost(const_cast<int*>(moe_recv_counter)));
 
     // Free chunked mode staffs
-    CUDA_CHECK(cudaFreeHost(const_cast<int*>(moe_recv_expert_counter)));
+    MUSA_CHECK(musaFreeHost(const_cast<int*>(moe_recv_expert_counter)));
+
+    // Free row_id_map workspace
+    if (row_id_workspace) {
+        MUSA_CHECK(musaFree(row_id_workspace));
+    }
+    if (row_id_workspace_prefix) {
+        MUSA_CHECK(musaFree(row_id_workspace_prefix));
+    }
+
+    if (use_ace) {
+        MUSA_CHECK(musaFreeHost(const_cast<int*>(global_stride)));
+        delete ace_dispatcher;
+    }
 
     destroyed = true;
     available = false;
@@ -325,7 +403,8 @@ void Buffer::destroy() {
 
 void Buffer::sync(const std::vector<int>& device_ids,
                   const std::vector<std::optional<pybind11::bytearray>>& all_gathered_handles,
-                  const std::optional<pybind11::bytearray>& root_unique_id_opt) {
+                  const std::optional<pybind11::bytearray>& root_unique_id_opt,
+                  const std::optional<pybind11::bytearray>& ace_root_unique_id) {
     EP_HOST_ASSERT(not is_available());
 
     // Sync IPC handles
@@ -346,9 +425,9 @@ void Buffer::sync(const std::vector<int>& device_ids,
         }
 
         // Copy all buffer and barrier signal pointers to GPU
-        CUDA_CHECK(cudaMemcpy(buffer_ptrs_gpu, buffer_ptrs, sizeof(void*) * NUM_MAX_NVL_PEERS, cudaMemcpyHostToDevice));
-        CUDA_CHECK(cudaMemcpy(barrier_signal_ptrs_gpu, barrier_signal_ptrs, sizeof(int*) * NUM_MAX_NVL_PEERS, cudaMemcpyHostToDevice));
-        CUDA_CHECK(cudaDeviceSynchronize());
+        MUSA_CHECK(musaMemcpy(buffer_ptrs_gpu, buffer_ptrs, sizeof(void*) * NUM_MAX_NVL_PEERS, musaMemcpyHostToDevice));
+        MUSA_CHECK(musaMemcpy(barrier_signal_ptrs_gpu, barrier_signal_ptrs, sizeof(int*) * NUM_MAX_NVL_PEERS, musaMemcpyHostToDevice));
+        MUSA_CHECK(musaDeviceSynchronize());
     }
 
     // Sync NVSHMEM handles and allocate memory
@@ -368,7 +447,7 @@ void Buffer::sync(const std::vector<int>& device_ids,
         rdma_buffer_ptr = internode::alloc(num_rdma_bytes, NUM_BUFFER_ALIGNMENT_BYTES);
 
         // Clean buffer (mainly for low-latency mode)
-        CUDA_CHECK(cudaMemset(rdma_buffer_ptr, 0, num_rdma_bytes));
+        MUSA_CHECK(musaMemset(rdma_buffer_ptr, 0, num_rdma_bytes));
 
         // Allocate and clean shrink buffer
         if (enable_shrink) {
@@ -376,15 +455,44 @@ void Buffer::sync(const std::vector<int>& device_ids,
             int num_sync_buffer_bytes = num_ranks * sizeof(int);
             mask_buffer_ptr = reinterpret_cast<int*>(internode::alloc(num_mask_buffer_bytes, NUM_BUFFER_ALIGNMENT_BYTES));
             sync_buffer_ptr = reinterpret_cast<int*>(internode::alloc(num_sync_buffer_bytes, NUM_BUFFER_ALIGNMENT_BYTES));
-            CUDA_CHECK(cudaMemset(mask_buffer_ptr, 0, num_mask_buffer_bytes));
-            CUDA_CHECK(cudaMemset(sync_buffer_ptr, 0, num_sync_buffer_bytes));
+            MUSA_CHECK(musaMemset(mask_buffer_ptr, 0, num_mask_buffer_bytes));
+            MUSA_CHECK(musaMemset(sync_buffer_ptr, 0, num_sync_buffer_bytes));
         }
 
         // Barrier
         internode::barrier();
-        CUDA_CHECK(cudaDeviceSynchronize());
+        MUSA_CHECK(musaDeviceSynchronize());
     }
 #endif
+    if(use_ace){
+        EP_HOST_ASSERT(ace_root_unique_id.has_value());
+        mcclUniqueId id_tmp;
+        auto ace_root_unique_id_str = ace_root_unique_id->cast<std::string>();
+        std::memcpy(&id_tmp, ace_root_unique_id_str.data(), sizeof(id_tmp));
+        CHECK_MCCL(mcclAceCommInitRank(&ace_comm, num_ranks, id_tmp, rank));
+
+        alloc_token_num = alloc_token_num == 0 ? MAX_TOKEN_NUM : alloc_token_num;
+        alloc_hidden_size = alloc_hidden_size == 0 ? MAX_ACE_HIDDEN_SIZE : alloc_hidden_size;
+        alloc_num_topk = alloc_num_topk == 0 ? MAX_ACE_NUM_TOPK : alloc_num_topk;
+        alloc_num_scales = alloc_hidden_size / 128;
+
+        IntranodeCombineLayout combine_layout(alloc_token_num, alloc_hidden_size, alloc_num_topk, true);
+
+        uint64_t num_dispatch_input_bytes_per_zcopy_buffer = 
+            alloc_token_num * alloc_num_topk * alloc_hidden_size * torch::elementSize(torch::kBFloat16) + // x
+            alloc_token_num * alloc_num_topk * alloc_num_topk* torch::elementSize(torch::kFloat32) + // topk_weights
+            alloc_token_num * alloc_num_topk * alloc_num_topk * torch::elementSize(torch::kInt64) + // topk_idx
+            alloc_token_num * alloc_num_topk * alloc_num_scales * torch::elementSize(torch::kFloat32); // x_scales
+
+        EP_HOST_ASSERT(num_ace_buffer >= 1);
+        EP_HOST_ASSERT(num_ace_buffer <= MAX_ACE_BUFFER);
+        for(int i = 0; i < num_ace_buffer; i++){
+            alloc_ace_buffer(ace_dispatch_buffer[i], num_dispatch_input_bytes_per_zcopy_buffer);
+            
+            alloc_ace_buffer(ace_combine_buffer[i].x, combine_layout.num_bytes_x);
+            alloc_ace_buffer(ace_combine_buffer[i].topk_weights, combine_layout.num_bytes_topk_weights);
+        }
+    }
 
     // Ready to use
     available = true;
@@ -399,10 +507,10 @@ Buffer::get_dispatch_layout(
 
     // Allocate all tensors on comm stream if set
     // NOTES: do not allocate tensors upfront!
-    auto compute_stream = at::cuda::getCurrentCUDAStream();
+    auto compute_stream = at::musa::getCurrentMUSAStream();
     if (allocate_on_comm_stream) {
         EP_HOST_ASSERT(previous_event.has_value() and async);
-        at::cuda::setCurrentCUDAStream(comm_stream);
+        at::musa::setCurrentMUSAStream(comm_stream);
     }
 
     // Wait previous tasks to be finished
@@ -413,12 +521,12 @@ Buffer::get_dispatch_layout(
     }
 
     auto num_tokens = static_cast<int>(topk_idx.size(0)), num_topk = static_cast<int>(topk_idx.size(1));
-    auto num_tokens_per_rank = torch::empty({num_ranks}, dtype(torch::kInt32).device(torch::kCUDA));
+    auto num_tokens_per_rank = torch::empty({num_ranks}, dtype(torch::kInt32).device(torch::kMUSA));
     auto num_tokens_per_rdma_rank = std::optional<torch::Tensor>();
-    auto num_tokens_per_expert = torch::empty({num_experts}, dtype(torch::kInt32).device(torch::kCUDA));
-    auto is_token_in_rank = torch::empty({num_tokens, num_ranks}, dtype(torch::kBool).device(torch::kCUDA));
+    auto num_tokens_per_expert = torch::empty({num_experts}, dtype(torch::kInt32).device(torch::kMUSA));
+    auto is_token_in_rank = torch::empty({num_tokens, num_ranks}, dtype(torch::kBool).device(torch::kMUSA));
     if (is_internode_available())
-        num_tokens_per_rdma_rank = torch::empty({num_rdma_ranks}, dtype(torch::kInt32).device(torch::kCUDA));
+        num_tokens_per_rdma_rank = torch::empty({num_rdma_ranks}, dtype(torch::kInt32).device(torch::kMUSA));
 
     layout::get_dispatch_layout(topk_idx.data_ptr<topk_idx_t>(),
                                 num_tokens_per_rank.data_ptr<int>(),
@@ -451,9 +559,315 @@ Buffer::get_dispatch_layout(
 
     // Switch back compute stream
     if (allocate_on_comm_stream)
-        at::cuda::setCurrentCUDAStream(compute_stream);
+        at::musa::setCurrentMUSAStream(compute_stream);
 
     return {num_tokens_per_rank, num_tokens_per_rdma_rank, num_tokens_per_expert, is_token_in_rank, event};
+}
+
+std::tuple<torch::Tensor,
+           std::optional<torch::Tensor>,
+           std::optional<torch::Tensor>,
+           std::optional<torch::Tensor>,
+           std::vector<int>,
+           torch::Tensor,
+           std::vector<int>,
+           int,
+           std::optional<EventHandle>>
+Buffer::intranode_ace_dispatch(const torch::Tensor& x,
+                               const std::optional<torch::Tensor>& x_scales,
+                               const std::optional<torch::Tensor>& topk_idx,
+                               const std::optional<torch::Tensor>& topk_weights,
+                               const std::optional<torch::Tensor>& num_tokens_per_rank,
+                               const std::optional<torch::Tensor>& num_tokens_per_expert,
+                               const std::optional<torch::Tensor>& cached_row_id_map,
+                               const std::optional<std::vector<int>>& cached_global_stride_list,
+                               const int cached_num_recv_tokens,
+                               const int cached_num_experts,
+                               int expert_alignment,
+                               int buffer_idx,
+                               std::optional<EventHandle>& previous_event,
+                               bool async,
+                               bool allocate_on_comm_stream)
+{ 
+    bool with_topk = topk_idx.has_value() && topk_weights.has_value();
+    bool cached_mode = cached_row_id_map.has_value();
+
+    if(cached_mode) {
+        EP_HOST_ASSERT(cached_row_id_map->scalar_type() == torch::kInt64);
+        EP_HOST_ASSERT(cached_global_stride_list.has_value());
+        EP_HOST_ASSERT(!with_topk);
+    }
+
+    auto compute_stream = at::musa::getCurrentMUSAStream();
+    auto num_experts = cached_mode ? cached_num_experts : static_cast<int>(num_tokens_per_expert->size(0));
+    auto num_tokens = static_cast<int>(x.size(0)), hidden = static_cast<int>(x.size(1));
+    auto num_local_experts = num_experts / num_ranks;
+    auto num_topk = with_topk ? static_cast<int>(topk_idx->size(1)) : 1;
+
+    EP_HOST_ASSERT(x.size(0) <= alloc_token_num);
+    EP_HOST_ASSERT(x.size(1) <= alloc_hidden_size);
+
+    int num_scales = 0;
+    if (x_scales.has_value()) {
+        num_scales = x_scales->dim() == 1 ? 1 : static_cast<int>(x_scales->size(1));
+    }
+
+    // NOTES: do not allocate tensors upfront!
+    if (allocate_on_comm_stream) {
+        EP_HOST_ASSERT(previous_event.has_value() and async);
+        at::musa::setCurrentMUSAStream(comm_stream);
+    }
+
+    if (previous_event.has_value()) {
+        stream_wait(comm_stream, previous_event.value());
+    } else {
+        stream_wait(comm_stream, compute_stream);
+    }
+
+    auto row_id_map_non_trans = cached_mode ? cached_row_id_map.value() : torch::empty({num_tokens, num_experts},
+                                             torch::dtype(torch::kInt64).device(torch::kMUSA));
+    auto routing_map = std::optional<torch::Tensor>();
+    if(!cached_mode) {
+        routing_map = torch::empty({num_tokens, num_experts}, 
+                                        torch::TensorOptions().dtype(torch::kInt32).device(torch::kMUSA));
+        
+        const int num_words = (num_experts + 31) / 32;  // get_num_words equivalent
+        size_t total_size = static_cast<size_t>(num_tokens) * num_words * sizeof(uint32_t);
+        MUSA_CHECK(musaMemsetAsync(routing_map->data_ptr(), 0, total_size, comm_stream));
+        
+        intranode_ace::fused_unique_routing_kernel_launch(
+            topk_idx->data_ptr(), routing_map->data_ptr(),
+            num_tokens, num_topk, num_experts, num_ranks, comm_stream);
+        
+        intranode_ace::make_row_id_map_kernel_launch(
+            routing_map->data_ptr(), row_id_map_non_trans.data_ptr(),
+            num_tokens, num_experts,
+            row_id_workspace, row_id_workspace_prefix, row_id_workspace_capacity,
+            row_id_block_sums, row_id_block_prefix, row_id_scan_buffer_capacity,
+            comm_stream);
+    }
+
+    auto [token_output, scales_output, topk_idx_output, topk_weights_output] = 
+        get_ace_dispatch_buffer(alloc_token_num, alloc_hidden_size, alloc_num_topk, alloc_num_scales, with_topk, x_scales.has_value(), buffer_idx);
+
+    EP_HOST_ASSERT(alloc_token_num > 0);
+    EP_HOST_ASSERT(alloc_num_topk > 0);
+
+    // Use unified FP8 permute kernel when scales are present (FP8 mode)
+    if (x_scales.has_value()) {
+        intranode_ace::moe_permute_fp8_unified_kernel_launch(
+            token_output.data_ptr(), x.data_ptr(),
+            scales_output->data_ptr(), x_scales->data_ptr(),
+            row_id_map_non_trans.data_ptr(),
+            topk_idx_output.has_value() ? topk_idx_output->data_ptr() : nullptr,
+            topk_weights_output.has_value() ? topk_weights_output->data_ptr() : nullptr,
+            topk_idx.has_value() ? topk_idx->data_ptr() : nullptr, 
+            topk_weights.has_value() ? topk_weights->data_ptr() : nullptr,
+            num_tokens, num_experts, hidden, num_scales,
+            num_local_experts, num_topk, alloc_token_num * alloc_num_topk,
+            comm_stream,
+            static_cast<int>(x.scalar_type()),
+            static_cast<int>(x_scales->scalar_type()));
+    } else {
+        // Non-FP8 mode: use standard permute kernel
+        intranode_ace::moe_permute_mask_kernel_launch(
+            token_output.data_ptr(), x.data_ptr(), row_id_map_non_trans.data_ptr(),
+            topk_idx_output.has_value() ? topk_idx_output->data_ptr() : nullptr,
+            topk_weights_output.has_value() ? topk_weights_output->data_ptr() : nullptr,
+            topk_idx.has_value() ? topk_idx->data_ptr() : nullptr, 
+            topk_weights.has_value() ? topk_weights->data_ptr() : nullptr,
+            num_tokens, num_experts, hidden,
+            num_local_experts, num_topk, alloc_token_num * alloc_num_topk,
+            comm_stream, static_cast<int>(x.scalar_type()));
+    }
+
+    int num_recv_tokens = -1;
+    std::vector<int> num_recv_tokens_per_expert_list;
+    std::vector<int> global_stride_list;
+    if(cached_mode) {
+        num_recv_tokens = cached_num_recv_tokens;
+        global_stride_list = cached_global_stride_list.value();
+    } else {
+
+        *moe_recv_counter = -1;
+
+        for (int i = 0; i < num_local_experts; ++ i)
+            moe_recv_expert_counter[i] = -1;
+
+        for(int i = 0; i < NUM_MAX_NVL_PEERS * NUM_MAX_NVL_PEERS; i++)
+            global_stride[i] = -1;
+        intranode_ace::ace_notify_dispatch(moe_recv_counter_mapped, global_stride_mapped, moe_recv_expert_counter_mapped, num_tokens_per_rank->data_ptr<int>(),
+                                    num_tokens_per_expert->data_ptr<int>(), buffer_ptrs_gpu, barrier_signal_ptrs_gpu, rank, num_ranks, num_experts, expert_alignment, comm_stream);
+
+        
+        auto start_time = std::chrono::high_resolution_clock::now();
+        while (true) {
+            num_recv_tokens = static_cast<int>(*moe_recv_counter);
+
+            bool ready = (num_recv_tokens >= 0);
+            for (int i = 0; i < num_ranks * num_ranks and ready; ++i)
+                ready &= global_stride[i] >= 0;
+
+            for (int i = 0; i < num_local_experts and ready; ++i)
+                ready &= moe_recv_expert_counter[i] >= 0;
+
+            if (ready)
+                break;
+
+            if (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::high_resolution_clock::now() - start_time).count() > get_cpu_poll_timeout_ms())
+                throw std::runtime_error("DeepEP error: CPU recv timeout");
+        }
+        num_recv_tokens_per_expert_list = std::vector<int>(moe_recv_expert_counter, moe_recv_expert_counter + num_local_experts);
+        global_stride_list = std::vector<int>(global_stride, global_stride + num_ranks * num_ranks);
+    }
+
+    auto recv_x = torch::empty({num_recv_tokens, hidden}, x.options());
+
+    auto recv_x_scales = std::optional<torch::Tensor>();
+    if (x_scales.has_value()) {
+        recv_x_scales = x_scales->dim() == 1 ?
+                        torch::empty({num_recv_tokens}, x_scales->options()) :
+                        torch::empty({num_recv_tokens, num_scales}, x_scales->options());
+    }
+
+    auto recv_topk_idx = std::optional<torch::Tensor>();
+    auto recv_topk_weights = std::optional<torch::Tensor>();
+    if (with_topk) {
+        recv_topk_idx = torch::empty({num_recv_tokens, num_topk}, topk_idx->options());
+        recv_topk_weights = torch::empty({num_recv_tokens, num_topk}, topk_weights->options());
+        ace_dispatcher->append(topk_idx_output.value(), recv_topk_idx.value(), num_topk, global_stride_list);
+        ace_dispatcher->append(topk_weights_output.value(), recv_topk_weights.value(), num_topk, global_stride_list);
+    }
+
+    ace_dispatcher->append(token_output, recv_x, hidden, global_stride_list);
+    if (x_scales.has_value()) {
+        ace_dispatcher->append(scales_output.value(), recv_x_scales.value(), num_scales, global_stride_list);
+    }
+    ace_dispatcher->launch(ace_comm, comm_stream);
+
+    std::optional<EventHandle> event;
+    if (async) {
+        event = EventHandle(comm_stream);
+        for (auto& t: {x, recv_x, row_id_map_non_trans, token_output}) {
+            t.record_stream(comm_stream);
+            if (allocate_on_comm_stream)
+                t.record_stream(compute_stream);
+        }
+        for (auto& to: {x_scales, topk_idx, topk_weights, scales_output, topk_idx_output, topk_weights_output, recv_topk_idx, recv_topk_weights, recv_x_scales, routing_map, num_tokens_per_rank, num_tokens_per_expert}) {
+            to.has_value() ? to->record_stream(comm_stream) : void();
+            if(allocate_on_comm_stream)
+                to.has_value() ? to->record_stream(compute_stream) : void();
+        }
+    } else {
+        stream_wait(compute_stream, comm_stream);
+    }
+
+    // Switch back compute stream
+    if (allocate_on_comm_stream)
+        at::musa::setCurrentMUSAStream(compute_stream);
+
+    return {recv_x, recv_x_scales, recv_topk_idx, recv_topk_weights, num_recv_tokens_per_expert_list, row_id_map_non_trans, global_stride_list, num_recv_tokens, event};
+}
+
+
+std::tuple<torch::Tensor, torch::Tensor, std::optional<torch::Tensor>, std::optional<EventHandle>>
+Buffer::intranode_ace_combine(const torch::Tensor& input_x,
+                              const std::optional<torch::Tensor>& input_topk_weights,
+                              std::vector<int>& global_stride_list,
+                              const torch::Tensor& row_id_map_non_trans,
+                              int num_tokens,
+                              int num_experts,
+                              std::optional<EventHandle>& previous_event,
+                              bool async,
+                              bool allocate_on_comm_stream)
+{
+    auto x = input_x;
+    auto topk_weights = input_topk_weights;
+    if (x.data_ptr() == 0){
+        /*No tokens need to be combined,get raw combine buffer*/
+        auto [raw_x, raw_topk_weights] = get_ace_combine_buffer(alloc_token_num, alloc_hidden_size, alloc_num_topk, true, 0);
+        x = raw_x;
+        if (input_topk_weights.has_value()) {
+            topk_weights = raw_topk_weights;
+        }
+    }
+    int num_recv_tokens = 0;
+    int hidden = static_cast<int>(x.size(1));
+    auto compute_stream = at::musa::getCurrentMUSAStream();
+
+    if (allocate_on_comm_stream) {
+        EP_HOST_ASSERT(previous_event.has_value() and async);
+        at::musa::setCurrentMUSAStream(comm_stream);
+    }
+
+    if (previous_event.has_value()) {
+        stream_wait(comm_stream, previous_event.value());
+    } else {
+        stream_wait(comm_stream, compute_stream);
+    }
+
+    for(int i = 0; i < num_ranks; i++){
+        num_recv_tokens += global_stride_list[rank * num_ranks + i];
+    }
+
+    // Transpose global_stride_list matrix (num_ranks x num_ranks)
+    for(int i = 0; i < num_ranks; i++) {
+        for(int j = i + 1; j < num_ranks; j++) {
+            std::swap(global_stride_list[i * num_ranks + j], global_stride_list[j * num_ranks + i]);
+        }
+    }
+
+    auto recv_x = torch::empty({num_recv_tokens, hidden}, x.options());
+    ace_dispatcher->append(x, recv_x, hidden, global_stride_list);
+
+    // Handle topk_weights if provided
+    int num_topk = 0;
+    auto combined_topk_weights = std::optional<torch::Tensor>();
+    auto unpermuted_topk_weights = std::optional<torch::Tensor>();
+
+    if (topk_weights.has_value()) {
+        num_topk = static_cast<int>(topk_weights->size(1));
+        combined_topk_weights = torch::empty({num_recv_tokens, num_topk}, topk_weights->options());
+        ace_dispatcher->append(topk_weights.value(), combined_topk_weights.value(), num_topk, global_stride_list);
+        unpermuted_topk_weights = torch::empty({num_tokens, num_topk}, topk_weights->options());
+    }
+
+    ace_dispatcher->launch(ace_comm, comm_stream);
+
+    auto output = torch::empty({num_tokens, hidden}, x.options());
+    intranode_ace::moe_unpermute_mask_kernel_launch(
+        output.data_ptr(), recv_x.data_ptr(), row_id_map_non_trans.data_ptr(),
+        combined_topk_weights.has_value() ? combined_topk_weights->data_ptr() : nullptr,
+        unpermuted_topk_weights.has_value() ? unpermuted_topk_weights->data_ptr() : nullptr,
+        num_tokens, num_experts, hidden, num_topk,
+        comm_stream, static_cast<int>(x.scalar_type()));
+
+    // Synchronize before returning to Python layer (which uses compute_stream by default)
+    // Wait streams
+   std::optional<EventHandle> event;
+    if (async) {
+        event = EventHandle(comm_stream);
+        std::vector<const torch::Tensor*> tensors = {&x, &recv_x, &row_id_map_non_trans, &output};
+        if (topk_weights.has_value()) {
+            tensors.push_back(&topk_weights.value());
+        }
+        if (unpermuted_topk_weights.has_value()) {
+            tensors.push_back(&unpermuted_topk_weights.value());
+        }
+        for (auto* t : tensors) {
+            t->record_stream(comm_stream);
+            if (allocate_on_comm_stream)
+                t->record_stream(compute_stream);
+        }
+    } else {
+        stream_wait(compute_stream, comm_stream);
+    }
+
+    // Switch back compute stream
+    if (allocate_on_comm_stream)
+        at::musa::setCurrentMUSAStream(compute_stream);
+
+    return {recv_x, output, unpermuted_topk_weights, event};
 }
 
 std::tuple<torch::Tensor,
@@ -560,10 +974,10 @@ Buffer::intranode_dispatch(const torch::Tensor& x,
 
     // Allocate all tensors on comm stream if set
     // NOTES: do not allocate tensors upfront!
-    auto compute_stream = at::cuda::getCurrentCUDAStream();
+    auto compute_stream = at::musa::getCurrentMUSAStream();
     if (allocate_on_comm_stream) {
         EP_HOST_ASSERT(previous_event.has_value() and async);
-        at::cuda::setCurrentCUDAStream(comm_stream);
+        at::musa::setCurrentMUSAStream(comm_stream);
     }
 
     // Wait previous tasks to be finished
@@ -591,8 +1005,8 @@ Buffer::intranode_dispatch(const torch::Tensor& x,
         intranode::cached_notify_dispatch(
             rank_prefix_matrix.data_ptr<int>(), num_memset_int, buffer_ptrs_gpu, barrier_signal_ptrs_gpu, rank, num_ranks, comm_stream);
     } else {
-        rank_prefix_matrix = torch::empty({num_ranks, num_ranks}, dtype(torch::kInt32).device(torch::kCUDA));
-        channel_prefix_matrix = torch::empty({num_ranks, num_channels}, dtype(torch::kInt32).device(torch::kCUDA));
+        rank_prefix_matrix = torch::empty({num_ranks, num_ranks}, dtype(torch::kInt32).device(torch::kMUSA));
+        channel_prefix_matrix = torch::empty({num_ranks, num_channels}, dtype(torch::kInt32).device(torch::kMUSA));
 
         // Send sizes
         // Meta information:
@@ -644,8 +1058,8 @@ Buffer::intranode_dispatch(const torch::Tensor& x,
                     break;
 
                 // Timeout check
-                if (std::chrono::duration_cast<std::chrono::seconds>(std::chrono::high_resolution_clock::now() - start_time).count() >
-                    NUM_CPU_TIMEOUT_SECS)
+                if (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::high_resolution_clock::now() - start_time).count() >
+                    get_cpu_poll_timeout_ms())
                     throw std::runtime_error("DeepEP error: CPU recv timeout");
             }
             num_recv_tokens_per_expert_list = std::vector<int>(moe_recv_expert_counter, moe_recv_expert_counter + num_local_experts);
@@ -654,11 +1068,11 @@ Buffer::intranode_dispatch(const torch::Tensor& x,
 
     // Allocate new tensors
     auto recv_x = torch::empty({num_recv_tokens, hidden}, x.options());
-    auto recv_src_idx = torch::empty({num_recv_tokens}, dtype(torch::kInt32).device(torch::kCUDA));
+    auto recv_src_idx = torch::empty({num_recv_tokens}, dtype(torch::kInt32).device(torch::kMUSA));
     auto recv_topk_idx = std::optional<torch::Tensor>(), recv_topk_weights = std::optional<torch::Tensor>(),
          recv_x_scales = std::optional<torch::Tensor>();
-    auto recv_channel_prefix_matrix = torch::empty({num_ranks, num_channels}, dtype(torch::kInt32).device(torch::kCUDA));
-    auto send_head = torch::empty({num_tokens, num_ranks}, dtype(torch::kInt32).device(torch::kCUDA));
+    auto recv_channel_prefix_matrix = torch::empty({num_ranks, num_channels}, dtype(torch::kInt32).device(torch::kMUSA));
+    auto send_head = torch::empty({num_tokens, num_ranks}, dtype(torch::kInt32).device(torch::kMUSA));
 
     // Assign pointers
     topk_idx_t* recv_topk_idx_ptr = nullptr;
@@ -753,7 +1167,7 @@ Buffer::intranode_dispatch(const torch::Tensor& x,
 
     // Switch back compute stream
     if (allocate_on_comm_stream)
-        at::cuda::setCurrentCUDAStream(compute_stream);
+        at::musa::setCurrentMUSAStream(compute_stream);
 
     // Return values
     return {recv_x,
@@ -804,10 +1218,10 @@ std::tuple<torch::Tensor, std::optional<torch::Tensor>, std::optional<EventHandl
 
     // Allocate all tensors on comm stream if set
     // NOTES: do not allocate tensors upfront!
-    auto compute_stream = at::cuda::getCurrentCUDAStream();
+    auto compute_stream = at::musa::getCurrentMUSAStream();
     if (allocate_on_comm_stream) {
         EP_HOST_ASSERT(previous_event.has_value() and async);
-        at::cuda::setCurrentCUDAStream(comm_stream);
+        at::musa::setCurrentMUSAStream(comm_stream);
     }
 
     // Wait previous tasks to be finished
@@ -862,7 +1276,7 @@ std::tuple<torch::Tensor, std::optional<torch::Tensor>, std::optional<EventHandl
                        num_channels * num_ranks * config.num_max_nvl_chunked_recv_tokens * sizeof(int) +             // Source index buffer
                        num_channels * num_ranks * config.num_max_nvl_chunked_recv_tokens * num_topk * sizeof(float)  // Top-k weight buffer
                    <= num_nvl_bytes);
-    intranode::combine(at::cuda::ScalarTypeToCudaDataType(x.scalar_type()),
+    intranode::combine(at::musa::ScalarTypeToMusaDataType(x.scalar_type()),
                        recv_x.data_ptr(),
                        recv_topk_weights_ptr,
                        x.data_ptr(),
@@ -905,7 +1319,7 @@ std::tuple<torch::Tensor, std::optional<torch::Tensor>, std::optional<EventHandl
 
     // Switch back compute stream
     if (allocate_on_comm_stream)
-        at::cuda::setCurrentCUDAStream(compute_stream);
+        at::musa::setCurrentMUSAStream(compute_stream);
 
     return {recv_x, recv_topk_weights, event};
 }
@@ -1040,10 +1454,10 @@ Buffer::internode_dispatch(const torch::Tensor& x,
 
     // Allocate all tensors on comm stream if set
     // NOTES: do not allocate tensors upfront!
-    auto compute_stream = at::cuda::getCurrentCUDAStream();
+    auto compute_stream = at::musa::getCurrentMUSAStream();
     if (allocate_on_comm_stream) {
         EP_HOST_ASSERT(previous_event.has_value() and async);
-        at::cuda::setCurrentCUDAStream(comm_stream);
+        at::musa::setCurrentMUSAStream(comm_stream);
     }
 
     // Wait previous tasks to be finished
@@ -1094,10 +1508,10 @@ Buffer::internode_dispatch(const torch::Tensor& x,
                                  true,
                                  low_latency_mode);
     } else {
-        rdma_channel_prefix_matrix = torch::empty({num_rdma_ranks, num_channels}, dtype(torch::kInt32).device(torch::kCUDA));
-        recv_rdma_rank_prefix_sum = torch::empty({num_rdma_ranks}, dtype(torch::kInt32).device(torch::kCUDA));
-        gbl_channel_prefix_matrix = torch::empty({num_ranks, num_channels}, dtype(torch::kInt32).device(torch::kCUDA));
-        recv_gbl_rank_prefix_sum = torch::empty({num_ranks}, dtype(torch::kInt32).device(torch::kCUDA));
+        rdma_channel_prefix_matrix = torch::empty({num_rdma_ranks, num_channels}, dtype(torch::kInt32).device(torch::kMUSA));
+        recv_rdma_rank_prefix_sum = torch::empty({num_rdma_ranks}, dtype(torch::kInt32).device(torch::kMUSA));
+        gbl_channel_prefix_matrix = torch::empty({num_ranks, num_channels}, dtype(torch::kInt32).device(torch::kMUSA));
+        recv_gbl_rank_prefix_sum = torch::empty({num_ranks}, dtype(torch::kInt32).device(torch::kMUSA));
 
         // Send sizes
         *moe_recv_counter = -1, *moe_recv_rdma_counter = -1;
@@ -1154,8 +1568,8 @@ Buffer::internode_dispatch(const torch::Tensor& x,
                     break;
 
                 // Timeout check
-                if (std::chrono::duration_cast<std::chrono::seconds>(std::chrono::high_resolution_clock::now() - start_time).count() >
-                    NUM_CPU_TIMEOUT_SECS) {
+                if (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::high_resolution_clock::now() - start_time).count() >
+                    get_cpu_poll_timeout_ms()) {
                     printf("Global rank: %d, num_recv_tokens: %d, num_rdma_recv_tokens: %d\n", rank, num_recv_tokens, num_rdma_recv_tokens);
                     for (int i = 0; i < num_local_experts; ++i)
                         printf("moe_recv_expert_counter[%d]: %d\n", i, moe_recv_expert_counter[i]);
@@ -1176,11 +1590,11 @@ Buffer::internode_dispatch(const torch::Tensor& x,
     auto send_rdma_head = std::optional<torch::Tensor>();
     auto send_nvl_head = std::optional<torch::Tensor>();
     if (not cached_mode) {
-        recv_src_meta = torch::empty({num_recv_tokens, internode::get_source_meta_bytes()}, dtype(torch::kByte).device(torch::kCUDA));
-        recv_rdma_channel_prefix_matrix = torch::empty({num_rdma_ranks, num_channels}, dtype(torch::kInt32).device(torch::kCUDA));
-        recv_gbl_channel_prefix_matrix = torch::empty({num_ranks, num_channels}, dtype(torch::kInt32).device(torch::kCUDA));
-        send_rdma_head = torch::empty({num_tokens, num_rdma_ranks}, dtype(torch::kInt32).device(torch::kCUDA));
-        send_nvl_head = torch::empty({num_rdma_recv_tokens, NUM_MAX_NVL_PEERS}, dtype(torch::kInt32).device(torch::kCUDA));
+        recv_src_meta = torch::empty({num_recv_tokens, internode::get_source_meta_bytes()}, dtype(torch::kByte).device(torch::kMUSA));
+        recv_rdma_channel_prefix_matrix = torch::empty({num_rdma_ranks, num_channels}, dtype(torch::kInt32).device(torch::kMUSA));
+        recv_gbl_channel_prefix_matrix = torch::empty({num_ranks, num_channels}, dtype(torch::kInt32).device(torch::kMUSA));
+        send_rdma_head = torch::empty({num_tokens, num_rdma_ranks}, dtype(torch::kInt32).device(torch::kMUSA));
+        send_nvl_head = torch::empty({num_rdma_recv_tokens, NUM_MAX_NVL_PEERS}, dtype(torch::kInt32).device(torch::kMUSA));
     }
 
     // Assign pointers
@@ -1283,7 +1697,7 @@ Buffer::internode_dispatch(const torch::Tensor& x,
 
     // Switch back compute stream
     if (allocate_on_comm_stream)
-        at::cuda::setCurrentCUDAStream(compute_stream);
+        at::musa::setCurrentMUSAStream(compute_stream);
 
     // Return values
     return {recv_x,
@@ -1357,10 +1771,10 @@ std::tuple<torch::Tensor, std::optional<torch::Tensor>, std::optional<EventHandl
 
     // Allocate all tensors on comm stream if set
     // NOTES: do not allocate tensors upfront!
-    auto compute_stream = at::cuda::getCurrentCUDAStream();
+    auto compute_stream = at::musa::getCurrentMUSAStream();
     if (allocate_on_comm_stream) {
         EP_HOST_ASSERT(previous_event.has_value() and async);
-        at::cuda::setCurrentCUDAStream(comm_stream);
+        at::musa::setCurrentMUSAStream(comm_stream);
     }
 
     // Wait previous tasks to be finished
@@ -1427,7 +1841,7 @@ std::tuple<torch::Tensor, std::optional<torch::Tensor>, std::optional<EventHandl
 
     // Launch data combine
     auto combined_x = torch::empty({num_combined_tokens, hidden}, x.options());
-    internode::combine(at::cuda::ScalarTypeToCudaDataType(x.scalar_type()),
+    internode::combine(at::musa::ScalarTypeToMusaDataType(x.scalar_type()),
                        combined_x.data_ptr(),
                        combined_topk_weights_ptr,
                        is_combined_token_in_rank.data_ptr<bool>(),
@@ -1485,7 +1899,7 @@ std::tuple<torch::Tensor, std::optional<torch::Tensor>, std::optional<EventHandl
 
     // Switch back compute stream
     if (allocate_on_comm_stream)
-        at::cuda::setCurrentCUDAStream(compute_stream);
+        at::musa::setCurrentMUSAStream(compute_stream);
 
     // Return values
     return {combined_x, combined_topk_weights, event};
@@ -1518,7 +1932,7 @@ void Buffer::clean_low_latency_buffer(int num_max_dispatch_tokens_per_rank, int 
                                            num_ranks,
                                            mask_buffer_ptr,
                                            sync_buffer_ptr,
-                                           at::cuda::getCurrentCUDAStream());
+                                           at::musa::getCurrentMUSAStream());
 #else
     EP_HOST_ASSERT(false and "NVSHMEM is disabled during compilation");
 #endif
@@ -1578,19 +1992,19 @@ Buffer::low_latency_dispatch(const torch::Tensor& x,
 
     // Wait previous tasks to be finished
     // NOTES: the hook mode will always use the default stream
-    auto compute_stream = at::cuda::getCurrentCUDAStream();
-    auto launch_stream = return_recv_hook ? compute_stream : comm_stream;
-    EP_HOST_ASSERT(not(async and return_recv_hook));
-    if (not return_recv_hook)
+    auto compute_stream = at::musa::getCurrentMUSAStream();
+    auto launch_stream = async ? comm_stream : compute_stream;
+    EP_HOST_ASSERT(not (async and return_recv_hook));
+    if (async)
         stream_wait(launch_stream, compute_stream);
 
     // Allocate packed tensors
     auto packed_recv_x = torch::empty({num_local_experts, num_ranks * num_max_dispatch_tokens_per_rank, hidden},
                                       x.options().dtype(use_fp8 ? torch::kFloat8_e4m3fn : torch::kBFloat16));
     auto packed_recv_src_info =
-        torch::empty({num_local_experts, num_ranks * num_max_dispatch_tokens_per_rank}, torch::dtype(torch::kInt32).device(torch::kCUDA));
-    auto packed_recv_layout_range = torch::empty({num_local_experts, num_ranks}, torch::dtype(torch::kInt64).device(torch::kCUDA));
-    auto packed_recv_count = torch::empty({num_local_experts}, torch::dtype(torch::kInt32).device(torch::kCUDA));
+        torch::empty({num_local_experts, num_ranks * num_max_dispatch_tokens_per_rank}, torch::dtype(torch::kInt32).device(torch::kMUSA));
+    auto packed_recv_layout_range = torch::empty({num_local_experts, num_ranks}, torch::dtype(torch::kInt64).device(torch::kMUSA));
+    auto packed_recv_count = torch::empty({num_local_experts}, torch::dtype(torch::kInt32).device(torch::kMUSA));
 
     // Allocate column-majored scales
     auto packed_recv_x_scales = std::optional<torch::Tensor>();
@@ -1602,11 +2016,11 @@ Buffer::low_latency_dispatch(const torch::Tensor& x,
         EP_HOST_ASSERT(hidden % 512 == 0);
         if (not use_ue8m0) {
             packed_recv_x_scales = torch::empty({num_local_experts, hidden / 128, num_ranks * num_max_dispatch_tokens_per_rank},
-                                                torch::dtype(torch::kFloat32).device(torch::kCUDA));
+                                                torch::dtype(torch::kFloat32).device(torch::kMUSA));
         } else {
             EP_HOST_ASSERT(round_scale);
             packed_recv_x_scales = torch::empty({num_local_experts, hidden / 512, num_ranks * num_max_dispatch_tokens_per_rank},
-                                                torch::dtype(torch::kInt).device(torch::kCUDA));
+                                                torch::dtype(torch::kInt).device(torch::kMUSA));
         }
         packed_recv_x_scales = torch::transpose(packed_recv_x_scales.value(), 1, 2);
         packed_recv_x_scales_ptr = packed_recv_x_scales->data_ptr();
@@ -1654,8 +2068,6 @@ Buffer::low_latency_dispatch(const torch::Tensor& x,
         // NOTES: we must ensure the all tensors will not be deallocated before the stream-wait happens,
         // so in Python API, we must wrap all tensors into the event handle.
         event = EventHandle(launch_stream);
-    } else if (not return_recv_hook) {
-        stream_wait(compute_stream, launch_stream);
     }
 
     // Receiver callback
@@ -1723,10 +2135,10 @@ std::tuple<torch::Tensor, std::optional<EventHandle>, std::optional<std::functio
 
     // Wait previous tasks to be finished
     // NOTES: the hook mode will always use the default stream
-    auto compute_stream = at::cuda::getCurrentCUDAStream();
-    auto launch_stream = return_recv_hook ? compute_stream : comm_stream;
-    EP_HOST_ASSERT(not(async and return_recv_hook));
-    if (not return_recv_hook)
+    auto compute_stream = at::musa::getCurrentMUSAStream();
+    auto launch_stream = async ? comm_stream : compute_stream;
+    EP_HOST_ASSERT(not (async and return_recv_hook));
+    if (async)
         stream_wait(launch_stream, compute_stream);
 
     // Allocate output tensor
@@ -1778,8 +2190,6 @@ std::tuple<torch::Tensor, std::optional<EventHandle>, std::optional<std::functio
         // NOTES: we must ensure the all tensors will not be deallocated before the stream-wait happens,
         // so in Python API, we must wrap all tensors into the event handle.
         event = EventHandle(launch_stream);
-    } else if (not return_recv_hook) {
-        stream_wait(compute_stream, launch_stream);
     }
 
     // Receiver callback
@@ -1807,11 +2217,97 @@ torch::Tensor Buffer::get_next_low_latency_combine_buffer(int num_max_dispatch_t
     return torch::from_blob(buffer.combine_rdma_send_buffer_data_start,
                             {num_experts / num_ranks, num_ranks * num_max_dispatch_tokens_per_rank, hidden},
                             {num_ranks * num_max_dispatch_tokens_per_rank * num_msg_elems, num_msg_elems, 1},
-                            torch::TensorOptions().dtype(dtype).device(torch::kCUDA));
+                            torch::TensorOptions().dtype(dtype).device(torch::kMUSA));
 #else
     EP_HOST_ASSERT(false and "NVSHMEM is disabled during compilation");
     return {};
 #endif
+}
+
+void Buffer::alloc_ace_buffer(void*& ptr, size_t size)
+{
+#if MCCL_VERSION_CODE >= MCCL_VERSION(2, 28, 9)
+    mcclWindow_t handle = nullptr;
+#else
+    void *handle = nullptr;
+#endif
+    CHECK_MCCL(mcclMemAlloc(&ptr, size));
+    MUSA_CHECK(musaMemset(ptr, 0, size));
+    CHECK_MCCL(mcclCommWindowRegister(ace_comm, ptr, size, &handle, MCCL_WIN_COLL_SYMMETRIC));
+}
+
+
+std::tuple<torch::Tensor, std::optional<torch::Tensor>, std::optional<torch::Tensor>, std::optional<torch::Tensor>>
+Buffer::get_ace_dispatch_buffer(size_t num_tokens, size_t hidden, uint32_t num_topk, uint32_t num_scales, bool with_topk, bool use_fp8, uint32_t buffer_id) {
+
+    EP_HOST_ASSERT(alloc_token_num >= num_tokens);
+    EP_HOST_ASSERT(alloc_hidden_size >= hidden);
+    EP_HOST_ASSERT(alloc_num_topk >= num_topk);
+
+    num_tokens = std::max(num_tokens, static_cast<size_t>(1)); // avoid zero-dim tensor
+    num_topk = std::max(num_topk, static_cast<uint32_t>(1)); // avoid zero-dim tensor
+
+    deep_ep::IntranodeDispatchLayout layout(ace_dispatch_buffer[buffer_id], num_tokens, hidden, num_topk, num_scales, with_topk, use_fp8);
+
+    auto options_token = use_fp8 ? torch::TensorOptions().dtype(torch::kFloat8_e4m3fn).device(torch::kMUSA) :
+                                   torch::TensorOptions().dtype(torch::kBFloat16).device(torch::kMUSA);
+    auto options_float = torch::TensorOptions().dtype(torch::kFloat32).device(torch::kMUSA);
+    auto options_int64 = torch::TensorOptions().dtype(torch::kInt64).device(torch::kMUSA);
+
+    auto x = torch::from_blob(layout.buffer.x, {static_cast<long>(num_tokens * num_topk), static_cast<long>(hidden)}, options_token);
+    auto x_scales = use_fp8 ? std::optional<torch::Tensor>(torch::from_blob(layout.buffer.x_scales,
+                            {static_cast<long>(num_tokens * num_topk), static_cast<long>(num_scales)}, options_float)) : std::optional<torch::Tensor>();
+    auto topk_idx = with_topk ? std::optional<torch::Tensor>(torch::from_blob(layout.buffer.topk_idx,
+                            {static_cast<long>(num_tokens * num_topk), static_cast<long>(num_topk)}, options_int64)) : std::optional<torch::Tensor>();
+    auto topk_weights = with_topk ? std::optional<torch::Tensor>(torch::from_blob(layout.buffer.topk_weights,
+                            {static_cast<long>(num_tokens * num_topk), static_cast<long>(num_topk)}, options_float)) : std::optional<torch::Tensor>();
+
+    EP_HOST_ASSERT(x.data_ptr() != nullptr);
+    if (use_fp8) {
+        EP_HOST_ASSERT(x_scales->data_ptr() != nullptr);
+    }
+    if (with_topk) {
+        EP_HOST_ASSERT(topk_idx->data_ptr() != nullptr);
+        EP_HOST_ASSERT(topk_weights->data_ptr() != nullptr);
+    }
+
+
+    return {x, x_scales, topk_idx, topk_weights};
+}
+
+std::tuple<torch::Tensor, std::optional<torch::Tensor>>
+Buffer::get_ace_combine_buffer(size_t num_tokens, size_t hidden, uint32_t num_topk, bool with_topk, uint32_t buffer_id) {
+    auto& buffer = ace_combine_buffer[buffer_id];
+
+    if (alloc_token_num * alloc_num_topk < num_tokens) {
+        fprintf(stderr, "\n"
+                        "************************************************************************************\n"
+                        "* [DeepEP] FATAL ERROR: num_tokens (%zu) EXCEEDS allocated buffer capacity (%zu) *\n"
+                        "* PLEASE INCREASE THE token_num ARGUMENT IN DEEPEP BUFFER CONSTRUCTOR              *\n"
+                        "* LOCATION: fused_a2a.py(Megatron)                                                 *\n"
+                        "************************************************************************************\n\n",
+                num_tokens, alloc_token_num * alloc_num_topk);
+    }
+    EP_HOST_ASSERT(alloc_token_num * alloc_num_topk >= num_tokens);
+    EP_HOST_ASSERT(alloc_hidden_size >= hidden);
+    EP_HOST_ASSERT(alloc_num_topk >= num_topk);
+
+    num_tokens = std::max(num_tokens, static_cast<size_t>(1)); // avoid zero-dim tensor
+    num_topk = std::max(num_topk, static_cast<uint32_t>(1)); // avoid zero-dim tensor
+
+    auto options_token = torch::TensorOptions().dtype(torch::kBFloat16).device(torch::kMUSA);
+    auto options_float = torch::TensorOptions().dtype(torch::kFloat32).device(torch::kMUSA);
+
+    auto x = torch::from_blob(buffer.x, {static_cast<long>(num_tokens), static_cast<long>(hidden)}, options_token);
+    auto topk_weights = with_topk ? std::optional<torch::Tensor>(torch::from_blob(buffer.topk_weights, {static_cast<long>(num_tokens), static_cast<long>(num_topk)}, options_float)) : std::optional<torch::Tensor>();
+
+    EP_HOST_ASSERT(x.data_ptr() != nullptr);
+    if (with_topk) {
+        EP_HOST_ASSERT(topk_weights->data_ptr() != nullptr);
+    }
+
+    return {x, topk_weights};
+
 }
 
 bool is_sm90_compiled() {
@@ -1825,7 +2321,7 @@ bool is_sm90_compiled() {
 void Buffer::low_latency_update_mask_buffer(int rank_to_mask, bool mask) {
     EP_HOST_ASSERT(mask_buffer_ptr != nullptr and "Shrink mode must be enabled");
     EP_HOST_ASSERT(rank_to_mask >= 0 and rank_to_mask < num_ranks);
-    internode_ll::update_mask_buffer(mask_buffer_ptr, rank_to_mask, mask, at::cuda::getCurrentCUDAStream());
+    internode_ll::update_mask_buffer(mask_buffer_ptr, rank_to_mask, mask, at::musa::getCurrentMUSAStream());
 }
 
 void Buffer::low_latency_query_mask_buffer(const torch::Tensor& mask_status) {
@@ -1833,12 +2329,12 @@ void Buffer::low_latency_query_mask_buffer(const torch::Tensor& mask_status) {
     EP_HOST_ASSERT(mask_status.numel() == num_ranks && mask_status.scalar_type() == torch::kInt32);
 
     internode_ll::query_mask_buffer(
-        mask_buffer_ptr, num_ranks, reinterpret_cast<int*>(mask_status.data_ptr()), at::cuda::getCurrentCUDAStream());
+        mask_buffer_ptr, num_ranks, reinterpret_cast<int*>(mask_status.data_ptr()), at::musa::getCurrentMUSAStream());
 }
 
 void Buffer::low_latency_clean_mask_buffer() {
     EP_HOST_ASSERT(mask_buffer_ptr != nullptr and "Shrink mode must be enabled");
-    internode_ll::clean_mask_buffer(mask_buffer_ptr, num_ranks, at::cuda::getCurrentCUDAStream());
+    internode_ll::clean_mask_buffer(mask_buffer_ptr, num_ranks, at::musa::getCurrentMUSAStream());
 }
 
 }  // namespace deep_ep
@@ -1862,7 +2358,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
         .def("current_stream_wait", &deep_ep::EventHandle::current_stream_wait);
 
     pybind11::class_<deep_ep::Buffer>(m, "Buffer")
-        .def(pybind11::init<int, int, int64_t, int64_t, bool, bool, bool, bool>())
+        .def(pybind11::init<int, int, int64_t, int64_t, bool, bool, bool, bool, bool, uint32_t, uint64_t, uint64_t, uint64_t>())
         .def("is_available", &deep_ep::Buffer::is_available)
         .def("get_num_rdma_ranks", &deep_ep::Buffer::get_num_rdma_ranks)
         .def("get_rdma_rank", &deep_ep::Buffer::get_rdma_rank)
@@ -1870,12 +2366,15 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
         .def("get_local_device_id", &deep_ep::Buffer::get_local_device_id)
         .def("get_local_ipc_handle", &deep_ep::Buffer::get_local_ipc_handle)
         .def("get_local_nvshmem_unique_id", &deep_ep::Buffer::get_local_nvshmem_unique_id)
+        .def("get_ace_unique_id", &deep_ep::Buffer::get_ace_unique_id)
         .def("get_local_buffer_tensor", &deep_ep::Buffer::get_local_buffer_tensor)
         .def("get_comm_stream", &deep_ep::Buffer::get_comm_stream)
         .def("sync", &deep_ep::Buffer::sync)
         .def("destroy", &deep_ep::Buffer::destroy)
         .def("get_dispatch_layout", &deep_ep::Buffer::get_dispatch_layout)
         .def("intranode_dispatch", &deep_ep::Buffer::intranode_dispatch)
+        .def("intranode_ace_dispatch", &deep_ep::Buffer::intranode_ace_dispatch)
+        .def("intranode_ace_combine", &deep_ep::Buffer::intranode_ace_combine)
         .def("intranode_combine", &deep_ep::Buffer::intranode_combine)
         .def("internode_dispatch", &deep_ep::Buffer::internode_dispatch)
         .def("internode_combine", &deep_ep::Buffer::internode_combine)
@@ -1885,7 +2384,9 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
         .def("low_latency_update_mask_buffer", &deep_ep::Buffer::low_latency_update_mask_buffer)
         .def("low_latency_query_mask_buffer", &deep_ep::Buffer::low_latency_query_mask_buffer)
         .def("low_latency_clean_mask_buffer", &deep_ep::Buffer::low_latency_clean_mask_buffer)
-        .def("get_next_low_latency_combine_buffer", &deep_ep::Buffer::get_next_low_latency_combine_buffer);
+        .def("get_next_low_latency_combine_buffer", &deep_ep::Buffer::get_next_low_latency_combine_buffer)
+        .def("get_ace_dispatch_buffer", &deep_ep::Buffer::get_ace_dispatch_buffer)
+        .def("get_ace_combine_buffer", &deep_ep::Buffer::get_ace_combine_buffer);
 
     m.def("is_sm90_compiled", deep_ep::is_sm90_compiled);
     m.attr("topk_idx_t") =

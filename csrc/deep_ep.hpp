@@ -11,6 +11,7 @@
 
 #include <tuple>
 #include <vector>
+#include <mccl.h>
 
 #include "config.hpp"
 #include "event.hpp"
@@ -24,8 +25,8 @@
 namespace shared_memory {
 
 union MemHandleInner {
-    cudaIpcMemHandle_t cuda_ipc_mem_handle;
-    CUmemFabricHandle cu_mem_fabric_handle;
+    musaIpcMemHandle_t musa_ipc_mem_handle;
+    MUmemFabricHandle mu_mem_fabric_handle;
 };
 
 struct MemHandle {
@@ -80,8 +81,12 @@ private:
     int num_ranks, num_rdma_ranks, num_nvl_ranks;
     shared_memory::MemHandle ipc_handles[NUM_MAX_NVL_PEERS];
 
+    // Use Ace
+    bool use_ace;
+    uint32_t num_ace_buffer;
+    mcclComm_t ace_comm{nullptr};
     // Stream for communication
-    at::cuda::CUDAStream comm_stream;
+    at::musa::MUSAStream comm_stream;
 
     // After IPC/NVSHMEM synchronization, this flag will be true
     bool available = false;
@@ -98,6 +103,16 @@ private:
     // Workspace
     void* workspace = nullptr;
 
+    // Workspace for make_row_id_map kernel (prefix sum)
+    int* row_id_workspace = nullptr;
+    int* row_id_workspace_prefix = nullptr;
+    size_t row_id_workspace_capacity = 0;
+    
+    // Pre-allocated buffers for block_sums and block_prefix 
+    int* row_id_block_sums = nullptr;
+    int* row_id_block_prefix = nullptr;
+    size_t row_id_scan_buffer_capacity = 0;
+
     // Host-side MoE info
     volatile int* moe_recv_counter = nullptr;
     int* moe_recv_counter_mapped = nullptr;
@@ -112,6 +127,20 @@ private:
 
     shared_memory::SharedMemoryAllocator shared_memory_allocator;
 
+    //Host-side ACE info
+    volatile int* global_stride = nullptr;
+    int *global_stride_mapped = nullptr;
+    void* ace_dispatch_buffer[MAX_ACE_BUFFER];
+    IntranodeCombineAceBuffer  ace_combine_buffer[MAX_ACE_BUFFER];
+    IntranodeAceAlltoallDispatcher* ace_dispatcher = nullptr;
+
+    uint64_t alloc_token_num = 0;
+    uint64_t alloc_hidden_size = 0;
+    uint64_t alloc_num_topk = 0;
+    uint64_t alloc_num_scales = 0;
+private:
+    void alloc_ace_buffer(void*& ptr, size_t size);
+
 public:
     Buffer(int rank,
            int num_ranks,
@@ -120,7 +149,12 @@ public:
            bool low_latency_mode,
            bool explicitly_destroy,
            bool enable_shrink,
-           bool use_fabric);
+           bool use_fabric,
+           bool use_ace = false,
+           uint32_t num_ace_buffer = 1,
+           uint64_t token_num = 0,
+           uint64_t hidden_size = 0,
+           uint64_t num_topk = 0);
 
     ~Buffer() noexcept(false);
 
@@ -140,13 +174,16 @@ public:
 
     pybind11::bytearray get_local_nvshmem_unique_id() const;
 
+    pybind11::bytearray get_ace_unique_id() const;
+
     torch::Tensor get_local_buffer_tensor(const pybind11::object& dtype, int64_t offset, bool use_rdma_buffer) const;
 
     torch::Stream get_comm_stream() const;
 
     void sync(const std::vector<int>& device_ids,
               const std::vector<std::optional<pybind11::bytearray>>& all_gathered_handles,
-              const std::optional<pybind11::bytearray>& root_unique_id_opt);
+              const std::optional<pybind11::bytearray>& root_unique_id_opt,
+              const std::optional<pybind11::bytearray>& ace_root_unique_id);
 
     void destroy();
 
@@ -156,6 +193,45 @@ public:
         std::optional<EventHandle>& previous_event,
         bool async,
         bool allocate_on_comm_stream);
+
+    std::tuple<torch::Tensor,
+               torch::Tensor,
+               std::optional<torch::Tensor>,
+               std::optional<EventHandle>>
+    intranode_ace_combine(const torch::Tensor& input_x,
+                          const std::optional<torch::Tensor>& input_topk_weights, 
+                          std::vector<int>& global_stride_list,
+                          const torch::Tensor& row_id_map_non_trans,
+                          int num_tokens,
+                          int num_experts,
+                          std::optional<EventHandle>& previous_event,
+                          bool async,
+                          bool allocate_on_comm_stream);
+    
+    std::tuple<torch::Tensor,
+               std::optional<torch::Tensor>,
+               std::optional<torch::Tensor>,
+               std::optional<torch::Tensor>,
+               std::vector<int>,
+               torch::Tensor,
+               std::vector<int>,
+               int,
+               std::optional<EventHandle>>
+    intranode_ace_dispatch(const torch::Tensor& x,
+                           const std::optional<torch::Tensor>& x_scales,
+                           const std::optional<torch::Tensor>& topk_idx,
+                           const std::optional<torch::Tensor>& topk_weights,
+                           const std::optional<torch::Tensor>& num_tokens_per_rank,
+                           const std::optional<torch::Tensor>& num_tokens_per_expert,
+                           const std::optional<torch::Tensor>& cached_row_id_map,
+                           const std::optional<std::vector<int>>& cached_global_stride_list,
+                           const int cached_num_recv_tokens,
+                           const int cached_num_experts,
+                           int expert_alignment,
+                           int buffer_idx,
+                           std::optional<EventHandle>& previous_event,
+                           bool async,
+                           bool allocate_on_comm_stream);
 
     std::tuple<torch::Tensor,
                std::optional<torch::Tensor>,
@@ -295,6 +371,12 @@ public:
     void low_latency_query_mask_buffer(const torch::Tensor& mask_status);
 
     void low_latency_clean_mask_buffer();
+
+    std::tuple<torch::Tensor, std::optional<torch::Tensor>, std::optional<torch::Tensor>, std::optional<torch::Tensor>>
+    get_ace_dispatch_buffer(size_t num_tokens, size_t hidden, uint32_t num_topk, uint32_t num_scales, bool with_topk, bool use_fp8, uint32_t buffer_id);
+
+    std::tuple<torch::Tensor, std::optional<torch::Tensor>>
+    get_ace_combine_buffer(size_t num_tokens, size_t hidden, uint32_t num_topk, bool with_topk, uint32_t buffer_id);
 };
 
 }  // namespace deep_ep

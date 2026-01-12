@@ -9,7 +9,7 @@ namespace deep_ep {
 // Intranode runtime
 namespace intranode {
 
-void barrier(int** barrier_signal_ptrs, int rank, int num_ranks, cudaStream_t stream);
+void barrier(int** barrier_signal_ptrs, int rank, int num_ranks, musaStream_t stream);
 
 }  // namespace intranode
 
@@ -42,7 +42,7 @@ void get_dispatch_layout(const topk_idx_t* topk_idx,
                          int num_topk,
                          int num_ranks,
                          int num_experts,
-                         cudaStream_t stream);
+                         musaStream_t stream);
 
 }  // namespace layout
 
@@ -64,7 +64,7 @@ void notify_dispatch(const int* num_tokens_per_rank,
                      void** buffer_ptrs,
                      int** barrier_signal_ptrs,
                      int rank,
-                     cudaStream_t stream,
+                     musaStream_t stream,
                      int num_sms);
 
 void cached_notify_dispatch(const int* rank_prefix_matrix,
@@ -73,7 +73,7 @@ void cached_notify_dispatch(const int* rank_prefix_matrix,
                             int** barrier_signal_ptrs,
                             int rank,
                             int num_ranks,
-                            cudaStream_t stream);
+                            musaStream_t stream);
 
 void dispatch(void* recv_x,
               float* recv_x_scales,
@@ -99,7 +99,7 @@ void dispatch(void* recv_x,
               void** buffer_ptrs,
               int rank,
               int num_ranks,
-              cudaStream_t stream,
+              musaStream_t stream,
               int num_sms,
               int num_max_send_tokens,
               int num_recv_buffer_tokens);
@@ -112,9 +112,9 @@ void cached_notify_combine(void** buffer_ptrs,
                            int** barrier_signal_ptrs,
                            int rank,
                            int num_ranks,
-                           cudaStream_t stream);
+                           musaStream_t stream);
 
-void combine(cudaDataType_t type,
+void combine(musaDataType_t type,
              void* recv_x,
              float* recv_topk_weights,
              const void* x,
@@ -132,7 +132,7 @@ void combine(cudaDataType_t type,
              void** buffer_ptrs,
              int rank,
              int num_ranks,
-             cudaStream_t stream,
+             musaStream_t stream,
              int num_sms,
              int num_max_send_tokens,
              int num_recv_buffer_tokens);
@@ -170,7 +170,7 @@ void notify_dispatch(const int* num_tokens_per_rank,
                      int num_max_nvl_chunked_recv_tokens,
                      int** barrier_signal_ptrs,
                      int rank,
-                     cudaStream_t stream,
+                     musaStream_t stream,
                      int64_t num_rdma_bytes,
                      int64_t num_nvl_bytes,
                      bool low_latency_mode);
@@ -210,7 +210,7 @@ void dispatch(void* recv_x,
               int rank,
               int num_ranks,
               bool is_cached_dispatch,
-              cudaStream_t stream,
+              musaStream_t stream,
               int num_channels,
               bool low_latency_mode);
 
@@ -231,13 +231,13 @@ void cached_notify(int hidden_int4,
                    int num_max_nvl_chunked_recv_tokens,
                    int** barrier_signal_ptrs,
                    int rank,
-                   cudaStream_t stream,
+                   musaStream_t stream,
                    int64_t num_rdma_bytes,
                    int64_t num_nvl_bytes,
                    bool is_cached_dispatch,
                    bool low_latency_mode);
 
-void combine(cudaDataType_t type,
+void combine(musaDataType_t type,
              void* combined_x,
              float* combined_topk_weights,
              const bool* is_combined_token_in_rank,
@@ -263,7 +263,7 @@ void combine(cudaDataType_t type,
              int num_max_nvl_chunked_recv_tokens,
              int rank,
              int num_ranks,
-             cudaStream_t stream,
+             musaStream_t stream,
              int num_channels,
              bool low_latency_mode);
 
@@ -280,7 +280,7 @@ void clean_low_latency_buffer(int* clean_0,
                               int num_ranks,
                               int* mask_buffer,
                               int* sync_buffer,
-                              cudaStream_t stream);
+                              musaStream_t stream);
 
 void dispatch(void* packed_recv_x,
               void* packed_recv_x_scales,
@@ -309,7 +309,7 @@ void dispatch(void* packed_recv_x,
               bool use_ue8m0,
               void* workspace,
               int num_device_sms,
-              cudaStream_t stream,
+              musaStream_t stream,
               int phases);
 
 void combine(void* combined_x,
@@ -335,16 +335,108 @@ void combine(void* combined_x,
              bool use_logfmt,
              void* workspace,
              int num_device_sms,
-             cudaStream_t stream,
+             musaStream_t stream,
              int phases,
              bool zero_copy);
 
-void query_mask_buffer(int* mask_buffer_ptr, int num_ranks, int* output_mask_tensor, cudaStream_t stream);
+void query_mask_buffer(int* mask_buffer_ptr, int num_ranks, int* output_mask_tensor, musaStream_t stream);
 
-void update_mask_buffer(int* mask_buffer_ptr, int rank_to_mask, bool mask, cudaStream_t stream);
+void update_mask_buffer(int* mask_buffer_ptr, int rank_to_mask, bool mask, musaStream_t stream);
 
-void clean_mask_buffer(int* mask_buffer_ptr, int num_ranks, cudaStream_t stream);
+void clean_mask_buffer(int* mask_buffer_ptr, int num_ranks, musaStream_t stream);
 
 }  // namespace internode_ll
+
+// MoE kernels for ACE (All-to-All Communication Engine)
+namespace intranode_ace {
+
+void ace_notify_dispatch(
+    int *moe_recv_counter_mapped,
+    int *global_stride_mapped,
+    int *moe_recv_expert_counter_mapped,
+    const int* num_tokens_per_rank,
+    const int* num_tokens_per_expert,
+    void** buffer_ptrs,
+    int** barrier_signal_ptrs,
+    int rank,
+    int num_ranks,
+    int num_experts,
+    int expert_alignment,
+    musaStream_t stream);
+
+void fused_unique_routing_kernel_launch(
+    const void* topk_idx_ptr,
+    void* routing_map_ptr,
+    int num_tokens,
+    int num_topk,
+    int num_experts,
+    int num_ranks,
+    musaStream_t stream);
+
+void make_row_id_map_kernel_launch(
+    const void* routing_map_ptr,
+    void* row_id_map_non_trans_ptr,
+    int num_tokens,
+    int num_experts,
+    int* workspace_buffer,
+    int* workspace_prefix_buffer,
+    size_t workspace_capacity,
+    int* block_sums_buffer,
+    int* block_prefix_buffer,
+    size_t scan_buffer_capacity,
+    musaStream_t stream);
+
+void moe_permute_mask_kernel_launch(
+    void* output,
+    const void* input,
+    const void* row_id_map,
+    void* out_topk_idx,
+    void* out_topk_weights,
+    const void* topk_idx,
+    const void* topk_weights,
+    int num_tokens,
+    int num_experts,
+    int hidden_size,
+    int num_experts_per_rank,
+    int num_topk,
+    int num_out_tokens,
+    musaStream_t stream,
+    int dtype);
+
+void moe_permute_fp8_unified_kernel_launch(
+    void* output_tokens, 
+    const void* input_tokens,
+    void* output_scales, 
+    const void* input_scales,
+    const void* row_id_map,
+    void* out_topk_idx, 
+    void* out_topk_weights,
+    const void* topk_idx, 
+    const void* topk_weights,
+    int num_tokens, 
+    int num_experts, 
+    int hidden_size, 
+    int num_scales,
+    int num_experts_per_rank, 
+    int num_topk,
+    int num_out_tokens,
+    musaStream_t stream,
+    int token_dtype, 
+    int scale_dtype);
+
+void moe_unpermute_mask_kernel_launch(
+    void* output, 
+    const void* input, 
+    const void* row_id_map,
+    const void* topk_weights,
+    void* out_topk_weights,
+    int num_tokens, 
+    int num_experts, 
+    int hidden_size,
+    int num_topk,
+    musaStream_t stream,
+    int dtype);
+
+}  // namespace intranode_ace
 
 }  // namespace deep_ep

@@ -6,3 +6,8 @@ build/
 .cache/
 .vscode/
 */cmake-build-*/
+*.egg-info/
+dist/
+*.so
+*.pt
+.mccl_*

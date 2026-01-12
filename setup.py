@@ -3,9 +3,63 @@ import subprocess
 import setuptools
 import importlib
 
-from pathlib import Path
-from torch.utils.cpp_extension import BuildExtension, CUDAExtension
+import pathlib
+import shutil
+from setuptools.command.build_ext import build_ext
 
+class cmake_build(build_ext):
+    def run(self):
+        for ext in self.extensions:
+            self.build_cmake(ext)
+        super().run()
+
+    def build_cmake(self, ext):
+        fwd = os.path.dirname(__file__)
+        build_dir = fwd + '/build'
+        os.makedirs(build_dir, exist_ok=True)
+        print(build_dir)
+        """
+        The steps required to build the extension
+        """
+        self.announce("Preparing the build environment", level=3)
+        build_temp = f"{pathlib.Path(self.build_temp)}/{ext.name}"
+        extension_path = pathlib.Path(self.get_ext_fullpath(ext.name))
+        print(build_temp)
+        print(extension_path)
+        os.makedirs(build_temp, exist_ok=True)
+        os.makedirs(extension_path.parent.absolute(), exist_ok=True)
+
+        # Now that the necessary directories are created, build
+        self.announce("Configuring cmake project", level=3)
+
+        cmake_args = ['-S'+fwd+'/csrc', '-B'+build_temp]
+        
+        if int(os.getenv('ENABLE_FAST_DEBUG', 0)):
+            cmake_args.append('-DENABLE_FAST_DEBUG=ON')
+        if int(os.getenv('ENABLE_TIMEOUT_CHECK', 0)):
+            cmake_args.append('-DENABLE_TIMEOUT_CHECK=ON')
+
+        self.spawn(['cmake'] + cmake_args)
+
+        self.announce("Building binaries", level=3)
+        self.spawn(["cmake", "--build", build_temp, "-j"])
+
+        # Build finished, now copy the files into the copy directory
+        # The copy directory is the parent directory of the extension (.pyd)
+
+        self.announce("Moving built python module", level=3)
+
+        bin_dir = build_temp
+        self.distribution.bin_dir = bin_dir
+
+        pyd_path = [os.path.join(bin_dir, _pyd) for _pyd in
+                    os.listdir(bin_dir) if
+                    os.path.isfile(os.path.join(bin_dir, _pyd)) and
+                    os.path.splitext(_pyd)[0].startswith(ext.name) and
+                    os.path.splitext(_pyd)[1] in [".pyd", ".so"]][0]
+        print(pyd_path)
+        shutil.move(pyd_path, extension_path)
+        
 
 # Wheel specific: the wheels only include the soname of the host library `libnvshmem_host.so.X`
 def get_nvshmem_host_lib_name(base_dir):
@@ -104,6 +158,8 @@ if __name__ == '__main__':
     print(f' > Link flags: {extra_link_args}')
     print(f' > Arch list: {os.environ["TORCH_CUDA_ARCH_LIST"]}')
     print(f' > NVSHMEM path: {nvshmem_dir}')
+    print(f' > ENABLE_FAST_DEBUG: {bool(int(os.getenv("ENABLE_FAST_DEBUG", 0)))}')
+    print(f' > ENABLE_TIMEOUT_CHECK: {bool(int(os.getenv("ENABLE_TIMEOUT_CHECK", 0)))}')
     print()
 
     # noinspection PyBroadException
@@ -117,11 +173,8 @@ if __name__ == '__main__':
                      version='1.2.1' + revision,
                      packages=setuptools.find_packages(include=['deep_ep']),
                      ext_modules=[
-                         CUDAExtension(name='deep_ep_cpp',
-                                       include_dirs=include_dirs,
-                                       library_dirs=library_dirs,
-                                       sources=sources,
-                                       extra_compile_args=extra_compile_args,
-                                       extra_link_args=extra_link_args)
+                         setuptools.Extension('deep_ep_cpp', sources=[])
                      ],
-                     cmdclass={'build_ext': BuildExtension})
+                     cmdclass={'build_ext': cmake_build},
+                     zip_safe=False,
+                    )

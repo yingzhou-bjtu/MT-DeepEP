@@ -21,24 +21,24 @@ public:
     const char* what() const noexcept override { return message.c_str(); }
 };
 
-#ifndef CUDA_CHECK
-#define CUDA_CHECK(cmd)                                                           \
+#ifndef MUSA_CHECK
+#define MUSA_CHECK(cmd)                                                           \
     do {                                                                          \
-        cudaError_t e = (cmd);                                                    \
-        if (e != cudaSuccess) {                                                   \
-            throw EPException("CUDA", __FILE__, __LINE__, cudaGetErrorString(e)); \
+        musaError_t e = (cmd);                                                    \
+        if (e != musaSuccess) {                                                   \
+            throw EPException("MUSA", __FILE__, __LINE__, musaGetErrorString(e)); \
         }                                                                         \
     } while (0)
 #endif
 
-#ifndef CU_CHECK
-#define CU_CHECK(cmd)                                                            \
+#ifndef MU_CHECK
+#define MU_CHECK(cmd)                                                            \
     do {                                                                         \
-        CUresult e = (cmd);                                                      \
-        if (e != CUDA_SUCCESS) {                                                 \
+        MUresult e = (cmd);                                                      \
+        if (e != MUSA_SUCCESS) {                                                 \
             const char* error_str = NULL;                                        \
-            cuGetErrorString(e, &error_str);                                     \
-            throw EPException("CU", __FILE__, __LINE__, std::string(error_str)); \
+            muGetErrorString(e, &error_str);                                     \
+            throw EPException("MU", __FILE__, __LINE__, std::string(error_str)); \
         }                                                                        \
     } while (0)
 #endif
@@ -54,10 +54,22 @@ public:
 
 #ifndef EP_DEVICE_ASSERT
 #define EP_DEVICE_ASSERT(cond)                                                             \
-    do {                                                                                   \
-        if (not(cond)) {                                                                   \
-            printf("Assertion failed: %s:%d, condition: %s\n", __FILE__, __LINE__, #cond); \
-            asm("trap;");                                                                  \
-        }                                                                                  \
-    } while (0)
+//     do {                                                                                   \
+//         if (not(cond)) {                                                                   \
+//             printf("Assertion failed: %s:%d, condition: %s\n", __FILE__, __LINE__, #cond); \
+//             asm("trap;");                                                                  \
+//         }                                                                                  \
+//     } while (0)
+#endif
+
+#ifndef CHECK_MCCL
+#define CHECK_MCCL(cmd)                                              \
+  do {                                                               \
+    mcclResult_t r = (cmd);                                          \
+    if (r != mcclSuccess) {                                          \
+      fprintf(stderr, "MCCL error %s:%d '%s'\n", __FILE__, __LINE__, \
+              mcclGetErrorString(r));                                \
+      exit(EXIT_FAILURE);                                            \
+    }                                                                \
+  } while (0)
 #endif

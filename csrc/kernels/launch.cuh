@@ -4,13 +4,13 @@
 #include "exception.cuh"
 
 #ifndef SETUP_LAUNCH_CONFIG
-#ifndef DISABLE_SM90_FEATURES
+#if !defined(DISABLE_SM90_FEATURES) && !USE_MUSA
 #define SETUP_LAUNCH_CONFIG(num_sms, num_threads, stream)                       \
-    cudaLaunchConfig_t cfg = {(num_sms), (num_threads), 0, stream, nullptr, 0}; \
-    cudaLaunchAttribute attr[2];                                                \
-    attr[0].id = cudaLaunchAttributeCooperative;                                \
+    musaLaunchConfig_t cfg = {(num_sms), (num_threads), 0, stream, nullptr, 0}; \
+    musaLaunchAttribute attr[2];                                                \
+    attr[0].id = musaLaunchAttributeCooperative;                                \
     attr[0].val.cooperative = 1;                                                \
-    attr[1].id = cudaLaunchAttributeClusterDimension;                           \
+    attr[1].id = musaLaunchAttributeClusterDimension;                           \
     attr[1].val.clusterDim.x = (num_sms % 2 == 0 ? 2 : 1);                      \
     attr[1].val.clusterDim.y = 1;                                               \
     attr[1].val.clusterDim.z = 1;                                               \
@@ -25,26 +25,26 @@
 #endif
 
 #ifndef LAUNCH_KERNEL
-#ifndef DISABLE_SM90_FEATURES
-#define LAUNCH_KERNEL(config, kernel, ...) CUDA_CHECK(cudaLaunchKernelEx(config, kernel, ##__VA_ARGS__))
+#if !defined(DISABLE_SM90_FEATURES) && !USE_MUSA
+#define LAUNCH_KERNEL(config, kernel, ...) MUSA_CHECK(musaLaunchKernelEx(config, kernel, ##__VA_ARGS__))
 #else
 #define LAUNCH_KERNEL(config, kernel, ...)                                                 \
     do {                                                                                   \
         kernel<<<__num_sms, __num_threads, 0, __stream>>>(__VA_ARGS__);                    \
-        cudaError_t e = cudaGetLastError();                                                \
-        if (e != cudaSuccess) {                                                            \
-            EPException cuda_exception("CUDA", __FILE__, __LINE__, cudaGetErrorString(e)); \
-            fprintf(stderr, "%s\n", cuda_exception.what());                                \
-            throw cuda_exception;                                                          \
+        musaError_t e = musaGetLastError();                                                \
+        if (e != musaSuccess) {                                                            \
+            EPException musa_exception("MUSA", __FILE__, __LINE__, musaGetErrorString(e)); \
+            fprintf(stderr, "%s\n", musa_exception.what());                                \
+            throw musa_exception;                                                          \
         }                                                                                  \
     } while (0)
 #endif
 #endif
 
 #ifndef SET_SHARED_MEMORY_FOR_TMA
-#ifndef DISABLE_SM90_FEATURES
+#if !defined(DISABLE_SM90_FEATURES) && !USE_MUSA
 #define SET_SHARED_MEMORY_FOR_TMA(kernel)                                                                                \
-    EP_HOST_ASSERT(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, smem_size) == cudaSuccess); \
+    EP_HOST_ASSERT(musaFuncSetAttribute(kernel, musaFuncAttributeMaxDynamicSharedMemorySize, smem_size) == musaSuccess); \
     cfg.dynamicSmemBytes = smem_size;
 #else
 #define SET_SHARED_MEMORY_FOR_TMA(kernel) void()
@@ -104,8 +104,8 @@
 
 #define SWITCH_TYPES(case_macro)                          \
     switch (type) {                                       \
-        case CUDA_R_16BF:                                 \
-            case_macro(nv_bfloat16);                      \
+        case MUSA_R_16BF:                                 \
+            case_macro(mt_bfloat16);                      \
         default:                                          \
             EP_HOST_ASSERT(false and "Unsupported type"); \
     }                                                     \

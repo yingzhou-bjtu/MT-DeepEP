@@ -9,11 +9,11 @@ from deep_ep_cpp import EventHandle
 
 class EventOverlap:
     """
-    A wrapper class to manage CUDA events, also for better overlapping convenience.
+    A wrapper class to manage MUSA events, also for better overlapping convenience.
 
     Attributes:
-        event: the CUDA event captured.
-        extra_tensors: an easier way to simulate PyTorch tensor `record_stream`, may be useful with CUDA graph.
+        event: the MUSA event captured.
+        extra_tensors: an easier way to simulate PyTorch tensor `record_stream`, may be useful with MUSA graph.
     """
 
     def __init__(self, event: Optional[EventHandle] = None, extra_tensors: Optional[Tuple[torch.Tensor]] = None) -> None:
@@ -21,18 +21,18 @@ class EventOverlap:
         Initialize the class.
 
         Arguments:
-            event: the CUDA event captured.
-            extra_tensors: an easier way to simulate PyTorch tensor `record_stream`, may be useful with CUDA graph.
+            event: the MUSA event captured.
+            extra_tensors: an easier way to simulate PyTorch tensor `record_stream`, may be useful with MUSA graph.
         """
         self.event = event
 
         # NOTES: we use extra tensors to achieve stream recording, otherwise,
-        # stream recording will be incompatible with CUDA graph.
+        # stream recording will be incompatible with MUSA graph.
         self.extra_tensors = extra_tensors
 
     def current_stream_wait(self) -> None:
         """
-        The current stream `torch.cuda.current_stream()` waits for the event to be finished.
+        The current stream `torch.musa.current_stream()` waits for the event to be finished.
         """
         assert self.event is not None
         self.event.current_stream_wait()
@@ -71,7 +71,7 @@ def check_nvlink_connections(group: dist.ProcessGroup):
     # Check NVLink connection
     # NOTES: some A100 PCIE GPUs only have pairwise NVLink connection, so that we can only use EP2
     # TODO: check all cases, all local-node GPUs in the group should be connected via NVLink
-    if 'PCIE' in torch.cuda.get_device_name():
+    if 'PCIE' in torch.musa.get_device_name():
         assert group.size() <= 2, 'PCIe GPUs only have pairwise NVLink connections'
 
         # noinspection PyUnresolvedReferences
@@ -79,8 +79,8 @@ def check_nvlink_connections(group: dist.ProcessGroup):
         pynvml.nvmlInit()
 
         # noinspection PyTypeChecker
-        devices = os.environ.get('CUDA_VISIBLE_DEVICES', '0,1,2,3,4,5,6,7').strip(',').split(',')
-        physical_device_idx = int(devices[torch.cuda.current_device()])
+        devices = os.environ.get('MUSA_VISIBLE_DEVICES', '0,1,2,3,4,5,6,7').strip(',').split(',')
+        physical_device_idx = int(devices[torch.musa.current_device()])
         physical_device_indices = [
             0,
         ] * group.size()
