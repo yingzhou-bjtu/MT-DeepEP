@@ -375,21 +375,12 @@ def _approved_intra_sources(dispatch, layout, pack, official):
 
 
 def _intra_bindings(impl, ctx, owner):
-    import sys
     l, disp, _, _ = ctx
     outer = l.dispatcher
     raw = _BINDINGS['raw']
     wrap = _BINDINGS['wrap']
     da = _bound_function(impl, 'dispatch_a')
     db = _bound_function(impl, 'dispatch_b')
-    active = getattr(sys.modules.get('stage_diag'), '_active', None)
-    if active:
-        # Only the actual installed observer may be unwrapped here.
-        for _, n, orig, wrapped, _ in active[0].saved:
-            if n == 'dispatch_a' and da is wrapped:
-                da = orig
-            if n == 'dispatch_b' and db is wrapped:
-                db = orig
     return (len(outer._inners) == 1 and outer._inners[0] is disp and hooks_clear(outer, disp) and da is wrap[0]
             and db is _BINDINGS['receiver'] and getattr(db, '_probeep_receive_consumers', False)
             and _bound_function(owner.buffer, 'get_dispatch_layout') is wrap[1]

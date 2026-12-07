@@ -138,16 +138,6 @@ def _watch():
                 # This process-local flag is set after the control token is
                 # accepted and before ARM_ACK, so the bench's all-rank barrier
                 # makes every rank enter the request with the same value.
-                import stage_diag
-                import intra_witness
-                # Both observers wrap the same methods. Retire the previous
-                # owner before the next observer captures its method table.
-                bank = arm_token.endswith("-bank-witness")
-                if not bank:
-                    intra_witness.switch(False)
-                stage_diag.switch(arm_token, arm, _rank)
-                if bank:
-                    intra_witness.switch(True)
                 previous_arm_token = _arm_token
                 had_committed_arm = globals().get("_arm_switch_count", 0) > 0
                 _admission_disabled = raw_arm == "probeep_noadmit"

@@ -46,4 +46,6 @@ PYTHONPATH="$PWD" python3 tests/check_host_min.py
 
 The CPU suite covers admission, rejection, reuse, bank aliases, and a loopback Gloo test which publishes payloads and checks resulting expert contributions. It does not exercise MUSA kernels or a physical inter-node link. For MUSA peer IPC, run `torchrun --standalone --nproc-per-node=2 tests/test_peer_weights.py` from the repository root. A serving acceptance run must also exercise real requests, validate first tokens and observe committed replica use.
 
+For the two-node FP8 publication check, launch `tests/check_publish_bank.py` with `torchrun` on eight ranks per node from this directory. Pass `--publish-bank-env --candidate-root "$PWD" --output <new-output-prefix>` to check the copied weights and scales. Use `--publish-drain-env` instead to check that publication completes before the next collective while unrelated device work remains queued. This fixture supplies the placement plan; it does not measure admission or serving latency.
+
 `normal_runner.py.in` contains two adapted SGLang runner functions for installation in the original module namespace; see [the SGLang license](LICENSE-SGLang). The runtime build requires no serialized model weights, deployment archives or precompiled ProbeEP objects from this repository.

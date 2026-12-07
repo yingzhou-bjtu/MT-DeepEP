@@ -106,7 +106,7 @@ def test_publish_drain_cli_is_explicit_and_bounded(monkeypatch, mode, steps, val
     import argparse
     import sys
 
-    entry = Path(__file__).parents[1] / "tests/musa_reuse_control_contract.py"
+    entry = Path(__file__).parents[1] / "tests/check_publish_bank.py"
     tree = ast.parse(entry.read_text())
     main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main")
     calls = []
@@ -153,7 +153,7 @@ def test_publish_drain_observes_real_boundary_and_cleans_owned_side(wide, side_s
     from contextlib import nullcontext
     from datetime import timedelta
 
-    entry = Path(__file__).parents[1] / "tests/musa_reuse_control_contract.py"
+    entry = Path(__file__).parents[1] / "tests/check_publish_bank.py"
     tree = ast.parse(entry.read_text())
     function = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_observe_publication_drain")
     calls, events = [], []
@@ -261,7 +261,7 @@ def test_publish_drain_keeps_actual_ticket_and_restores_reaper(drain_probe, fail
     import json
     import time
 
-    entry = Path(__file__).parents[1] / "tests/musa_reuse_control_contract.py"
+    entry = Path(__file__).parents[1] / "tests/check_publish_bank.py"
     tree = ast.parse(entry.read_text())
     function = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "publish_bank_contract")
     branch = next(n for n in ast.walk(function)
@@ -316,7 +316,7 @@ def test_publish_drain_keeps_actual_ticket_and_restores_reaper(drain_probe, fail
 def test_publish_drain_checks_packed_and_scale_bytes(rank, damage):
     import json
 
-    entry = Path(__file__).parents[1] / "tests/musa_reuse_control_contract.py"
+    entry = Path(__file__).parents[1] / "tests/check_publish_bank.py"
     tree = ast.parse(entry.read_text())
     function = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "publish_bank_contract")
     branch = next(n for n in ast.walk(function)
@@ -353,41 +353,6 @@ def test_publish_drain_checks_packed_and_scale_bytes(rank, damage):
     else:
         exec(code, scope)
         assert observation == {"bank_byte_errors": 0, "bank_bytes_checked": 24}
-
-
-@pytest.mark.parametrize("retained", [None, "wrapper", "native"])
-def test_native_unit_teardown_releases_owned_references(retained):
-    entry = Path(__file__).parents[1] / "tests/musa_reuse_control_contract.py"
-    function = next(n for n in ast.parse(entry.read_text()).body if isinstance(n, ast.FunctionDef) and n.name == "native_ffn_contract")
-    start = next(i for i, n in enumerate(function.body) if isinstance(n, ast.Import) and n.names[0].name == "gc")
-    end = next(i for i, n in enumerate(function.body)
-               if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "marker_result" for t in n.targets))
-
-    class Native:
-        pass
-
-    class Buffer:
-
-        def __init__(self):
-            self.runtime = Native()
-
-    calls = []
-    namespace = {
-        "buffer": Buffer(),
-        "impl": SimpleNamespace(_get_buffer=object()),
-        "dist": SimpleNamespace(barrier=lambda: calls.append("barrier"))
-    }
-    if retained:
-        namespace["retained"] = namespace["buffer"] if retained == "wrapper" else namespace["buffer"].runtime
-    code = compile(ast.Module(body=function.body[start:end], type_ignores=[]), "actual-native-buffer-teardown", "exec")
-    if retained:
-        with pytest.raises(AssertionError, match="still retains"):
-            exec(code, namespace)
-        assert calls == []
-    else:
-        exec(code, namespace)
-        assert namespace["wrapper_ref"]() is None and namespace["native_ref"]() is None
-        assert calls == ["barrier"]
 
 
 @pytest.fixture
