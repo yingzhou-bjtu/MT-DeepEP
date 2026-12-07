@@ -1,0 +1,792 @@
+{
+  "hot_gate": {
+    "w8e256h32i2048k8": {
+      "ema": {
+        "alpha": 0.2,
+        "margin": 1.0,
+        "min_samples": 8,
+        "policy": "tighten-only",
+        "share_edges": [
+          1.0,
+          2.0,
+          4.0,
+          8.0,
+          16.0,
+          32.0,
+          64.0,
+          128.0,
+          255.0
+        ],
+        "state": {
+          "w8e256h32i2048k8": {
+            "inf": {
+              "1024.0": {
+                "fixed_ema": 2.1592537423952116,
+                "gain_ema": 0.8780982355276744,
+                "raised_share_min": 1000000000.0,
+                "samples": 138
+              },
+              "2056.0": {
+                "fixed_ema": 2.1592537423952116,
+                "gain_ema": 1.7228509684403739,
+                "raised_share_min": null,
+                "samples": 1
+              }
+            }
+          }
+        },
+        "token_edges": [
+          1024.0,
+          2056.0,
+          8192.0
+        ]
+      },
+      "evidence": [
+        "bs1 skew100 +14.9/+15.4/+15.6/+7.0% (share 255x, tokens_per_rank 4112)",
+        "bs1 skew0/25 -0.8/-1.0/-1.4/-1.6/+0.7% (share 1x/8x, bypass, G2 p99 0.0)",
+        "bs4 skew100 +7.4/+8.1% (share 255x), bs4 skew25 -4.0% void (baseline wobble 44%)",
+        "bs8 skew100 +26.1/+28.1% (share 255x), bs8 skew0 -1.1/-2.3/-2.8% (bypass)"
+      ],
+      "measured_at": "2026-10-30T16:40:00+08:00",
+      "model_key": "w8e256h32i2048k8",
+      "share_min": [
+        {
+          "share_min": 128,
+          "tokens_per_rank_upto": 1024
+        },
+        {
+          "share_min": 224,
+          "tokens_per_rank_upto": 2056
+        },
+        {
+          "share_min": 224,
+          "tokens_per_rank_upto": 8192
+        }
+      ],
+      "source": "existing measured matrix (bs1/bs2 wins at 128x; bs4 loses at 64x, wins at 255x)",
+      "units": "tokens per rank as reported by the gate (ids.size(0) = all-rank token sum / world); measured bs1=514, bs4~2056, bs8~4112",
+      "verified": {
+        "v14_gate": "bs1/bs4/bs8 skew100 +14.7/+4.4/+22.9%",
+        "v16_audit": "bs1 skew100 +14.4%, hot_share 256.0, tokens_per_rank 514, share_min_used 224"
+      }
+    }
+  },
+  "schema": 2,
+  "surfaces": {
+    "world16": {
+      "costs": {
+        "control_ms": 0.4880269986154805,
+        "min_gain_ms": 0.4880269986154805,
+        "ms_per_route": 0.00021709311598291,
+        "route_ms": 8.8964859e-06,
+        "transfer_ms": 1.0149759999999999
+      },
+      "evidence": {
+        "carried_from": {
+          "costs": [
+            "ms_per_route",
+            "control_ms",
+            "route_ms",
+            "min_gain_ms"
+          ],
+          "profile": "<runtime-profile>",
+          "reason": "per-rank planning and FFN work, not a function of the number of prefill nodes"
+        },
+        "carried_keys": [
+          "prefetch_windows"
+        ],
+        "link_measurement": {
+          "bytes": 25171968,
+          "hosts": [
+            "node-a",
+            "node-b"
+          ],
+          "method": "paired isend/irecv of one expert-bank payload between rank r and rank r+8; per-rank median of 20 timed transfers after warmup",
+          "per_rank": {
+            "node-a:0": 1.010304,
+            "node-a:1": 1.027353,
+            "node-a:2": 1.029526,
+            "node-a:3": 1.014669,
+            "node-a:4": 1.015405,
+            "node-a:5": 1.00763,
+            "node-a:6": 1.020603,
+            "node-a:7": 1.00422,
+            "node-b:10": 1.030112,
+            "node-b:11": 1.006757,
+            "node-b:12": 1.011286,
+            "node-b:13": 0.996111,
+            "node-b:14": 1.016856,
+            "node-b:15": 1.015283,
+            "node-b:8": 1.004984,
+            "node-b:9": 1.023974
+          },
+          "repeats": 20,
+          "transfer_ms": 1.0149759999999999
+        },
+        "omitted": [
+          "prefetch_costs",
+          "balanced_execution"
+        ],
+        "omitted_reason": "1p1d end-to-end measurements; asserting them in 2p1d would be data the topology never produced.  Leaving prefetch off is conservative for ProbeEP because it removes a ProbeEP-only optimisation from the comparison.",
+        "shape_source": "home = 256 experts / world 16; slots = home + 1; the other geometry fields are model properties",
+        "source": "2p1d prefill EP across node-a+node-b; link cost measured by musa_mccl_p2p_preflight.py (paired isend/irecv of one expert-bank payload between rank r and rank r+8; per-rank median of 20 timed transfers after warmup)"
+      },
+      "gpu_execution": {
+        "implementation": "gpu_replica_pull_v1",
+        "overlap": true,
+        "ranks_per_server": 8,
+        "separate_pull_check": true
+      },
+      "limits": [
+        "transfer_ms measured on this link for one bank payload",
+        "planning and FFN costs carried from the frozen world-8 profile",
+        "prefetch schedule is the frozen 1p1d one, so prefetch gains are not attributable to 2p1d",
+        "cross-machine pull contention across 16 ranks is not modelled"
+      ],
+      "prefetch_windows": {
+        "evidence": {
+          "ms_per_route_field": 0.00021709311598291,
+          "source": "world8 8-card MoE calibration on MiMo-V2.5"
+        },
+        "limits": [
+          "Measured same-topology per-route coefficient; no world16 transition values copied."
+        ],
+        "scope": "current_layout_compute_windows",
+        "transitions": [
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 1,
+            "target_layer": 2
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 2,
+            "target_layer": 3
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 3,
+            "target_layer": 4
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 4,
+            "target_layer": 5
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 5,
+            "target_layer": 6
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 6,
+            "target_layer": 7
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 7,
+            "target_layer": 8
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 8,
+            "target_layer": 9
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 9,
+            "target_layer": 10
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 10,
+            "target_layer": 11
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 11,
+            "target_layer": 12
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 12,
+            "target_layer": 13
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 13,
+            "target_layer": 14
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 14,
+            "target_layer": 15
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 15,
+            "target_layer": 16
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 16,
+            "target_layer": 17
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 17,
+            "target_layer": 18
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 18,
+            "target_layer": 19
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 19,
+            "target_layer": 20
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 20,
+            "target_layer": 21
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 21,
+            "target_layer": 22
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 22,
+            "target_layer": 23
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 23,
+            "target_layer": 24
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 24,
+            "target_layer": 25
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 25,
+            "target_layer": 26
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 26,
+            "target_layer": 27
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 27,
+            "target_layer": 28
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 28,
+            "target_layer": 29
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 29,
+            "target_layer": 30
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 30,
+            "target_layer": 31
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 31,
+            "target_layer": 32
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 32,
+            "target_layer": 33
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 33,
+            "target_layer": 34
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 34,
+            "target_layer": 35
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 35,
+            "target_layer": 36
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 36,
+            "target_layer": 37
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 37,
+            "target_layer": 38
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 38,
+            "target_layer": 39
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 39,
+            "target_layer": 40
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 40,
+            "target_layer": 41
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 41,
+            "target_layer": 42
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 42,
+            "target_layer": 43
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 43,
+            "target_layer": 44
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 44,
+            "target_layer": 45
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 45,
+            "target_layer": 46
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 46,
+            "target_layer": 47
+          }
+        ]
+      },
+      "schema": 2,
+      "scope": "measured_musa_normal_fp8",
+      "shape": {
+        "alignment": 256,
+        "bytes_per_expert": 25171968,
+        "hidden": 4096,
+        "home": 16,
+        "intermediate": 2048,
+        "slots": 17,
+        "world": 16
+      }
+    },
+    "world8": {
+      "balanced_execution": {
+        "crossover_tokens": 1749.7143171930277,
+        "official_fixed_ms": 3.1500336684523123,
+        "official_ms_per_token": 0.0030075637383445626,
+        "preferred": "official",
+        "probeep_fixed_ms": 4.272524389393983,
+        "probeep_ms_per_token": 0.0023660357415099583,
+        "source": "8x S5000 measured MoE balanced32 and balanced2048"
+      },
+      "costs": {
+        "control_ms": 0.4880269986154805,
+        "min_gain_ms": 0.4880269986154805,
+        "ms_per_route": 0.00021709311598291,
+        "route_ms": 8.8964859e-06,
+        "transfer_ms": 1.1831908486783504
+      },
+      "evidence": {
+        "balanced_end_to_end": {
+          "decision": "official",
+          "deep_p50_ttft_ms": 318.88031660415146,
+          "improvement_pct": -8.879099183946376,
+          "probeep_p50_ttft_ms": 347.1942600362109,
+          "shape": {
+            "concurrency": 4,
+            "output_tokens": 32,
+            "prompt_tokens": 2048
+          },
+          "source": "bench_long_hotspot_final6_deepepdecode_1912"
+        },
+        "conversion": "48 MiB calibration transfer and fixed cost scaled by 25171968/50331648",
+        "note": "No world16 cost is used as a value; only the schema is shared.",
+        "route_calibration": "musa_route_cost_calibration.py: delta_ms=0.1275400221, global_route_rows=14336",
+        "source": "musa_prefill_moe_ab.py on 8x S5000, MiMo-V2.5, world8/home32/slots33"
+      },
+      "gpu_execution": {
+        "implementation": "gpu_replica_pull_v1",
+        "overlap": true,
+        "ranks_per_server": 8,
+        "separate_pull_check": true
+      },
+      "prefetch_costs": {
+        "control_ms": 0.4880269986154805,
+        "source": "same-topology 8-card MoE calibration minus one-expert transfer"
+      },
+      "prefetch_windows": {
+        "evidence": {
+          "ms_per_route_field": 0.00021709311598291,
+          "source": "world8 8-card MoE calibration on MiMo-V2.5"
+        },
+        "limits": [
+          "Measured same-topology per-route coefficient; no world16 transition values copied."
+        ],
+        "scope": "current_layout_compute_windows",
+        "transitions": [
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 1,
+            "target_layer": 2
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 2,
+            "target_layer": 3
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 3,
+            "target_layer": 4
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 4,
+            "target_layer": 5
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 5,
+            "target_layer": 6
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 6,
+            "target_layer": 7
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 7,
+            "target_layer": 8
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 8,
+            "target_layer": 9
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 9,
+            "target_layer": 10
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 10,
+            "target_layer": 11
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 11,
+            "target_layer": 12
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 12,
+            "target_layer": 13
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 13,
+            "target_layer": 14
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 14,
+            "target_layer": 15
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 15,
+            "target_layer": 16
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 16,
+            "target_layer": 17
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 17,
+            "target_layer": 18
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 18,
+            "target_layer": 19
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 19,
+            "target_layer": 20
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 20,
+            "target_layer": 21
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 21,
+            "target_layer": 22
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 22,
+            "target_layer": 23
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 23,
+            "target_layer": 24
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 24,
+            "target_layer": 25
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 25,
+            "target_layer": 26
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 26,
+            "target_layer": 27
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 27,
+            "target_layer": 28
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 28,
+            "target_layer": 29
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 29,
+            "target_layer": 30
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 30,
+            "target_layer": 31
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 31,
+            "target_layer": 32
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 32,
+            "target_layer": 33
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 33,
+            "target_layer": 34
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 34,
+            "target_layer": 35
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 35,
+            "target_layer": 36
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 36,
+            "target_layer": 37
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 37,
+            "target_layer": 38
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 38,
+            "target_layer": 39
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 39,
+            "target_layer": 40
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 40,
+            "target_layer": 41
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 41,
+            "target_layer": 42
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 42,
+            "target_layer": 43
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 43,
+            "target_layer": 44
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 44,
+            "target_layer": 45
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 45,
+            "target_layer": 46
+          },
+          {
+            "ms_per_padded_row": 0.00021709311598291,
+            "reserve_ms": 0,
+            "source_layer": 46,
+            "target_layer": 47
+          }
+        ]
+      },
+      "schema": 2,
+      "scope": "measured_musa_1p1d_normal_fp8",
+      "shape": {
+        "alignment": 256,
+        "bytes_per_expert": 25171968,
+        "hidden": 4096,
+        "home": 32,
+        "intermediate": 2048,
+        "slots": 33,
+        "world": 8
+      }
+    }
+  }
+}
