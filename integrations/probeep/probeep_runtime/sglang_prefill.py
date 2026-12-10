@@ -2635,7 +2635,7 @@ class OfficialNormalExecutor:
             runtime.weight_ipc = ImmutableWeightIPC(*runtime.fp8_transfer_banks,
                                                     runtime.home,
                                                     get_tp_group().cpu_group,
-                                                    ranks_per_server=int(os.environ["DEEPEP_RANKS_PER_SERVER"]),
+                                                    ranks_per_server=runtime.normal_group_ranks_per_server,
                                                     isolate_peer_streams=os.environ.get("PROBEEP_MUSA_IPC_PEER_STREAMS") == "1",
                                                     destination_stream_copies=os.environ.get("PROBEEP_MUSA_IPC_DST_STREAM") == "1",
                                                     open_sources=getattr(runtime, "normal_weight_ipc_sources", None),
@@ -3037,7 +3037,7 @@ def normal_admission_costs(profile, runtime, *, allow_pull_mismatch=False):
     if gpu_cache is not None or getattr(runtime, "defer_gpu_replica_cache", False):
         execution = dict(
             implementation="gpu_replica_pull_v1",
-            ranks_per_server=(gpu_cache.ipc.ranks_per_server if gpu_cache is not None else int(os.environ["DEEPEP_RANKS_PER_SERVER"])),
+            ranks_per_server=(gpu_cache.ipc.ranks_per_server if gpu_cache is not None else runtime.normal_group_ranks_per_server),
             overlap=(gpu_cache.pull_stream is not None if gpu_cache is not None else True),
             separate_pull_check=(gpu_cache.separate_pull_check if gpu_cache is not None else True))
         if profile.get("gpu_execution") != execution:
