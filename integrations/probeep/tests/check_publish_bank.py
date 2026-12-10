@@ -92,6 +92,7 @@ def publish_bank_contract(candidate_root, output, *, drain_probe=False, side_ste
     torch.musa.set_device(local)
     root = Path(candidate_root).resolve()
     sys.path.insert(0, str(root))
+    import probeep_sglang_mimo_cpp as planner
     from probeep_runtime.musa_experts import MusaExpertRuntime
     from probeep_runtime.replica_cache import ReplicaCache
     from probeep_runtime.sglang_prefill import bind_normal_replica_bank, OfficialNormalExecutor
@@ -118,6 +119,7 @@ def publish_bank_contract(candidate_root, output, *, drain_probe=False, side_ste
     gs, us = banks["w13_scale"].chunk(2, dim=1)
     parts = ((gate, gs), (up, us), (banks["w2_weight"], banks["w2_scale"]))
     value = MusaExpertRuntime.__new__(MusaExpertRuntime)
+    value.topk, value.planner_extension = 8, planner
     value.world, value.home, value.slots, value.rank = world, 2, 3, rank
     value.device, value.stream, value.metadata = device, torch.musa.current_stream(), metadata
     value.reuse_metadata = dist.group.WORLD
@@ -238,7 +240,7 @@ def publish_bank_contract(candidate_root, output, *, drain_probe=False, side_ste
             observation.update(bank_byte_errors=0, bank_bytes_checked=checked_bytes)
             print("PUBLISH_DRAIN_OBSERVATION " + json.dumps(dict(rank=rank, **observation)), flush=True)
         value.tokens = 4
-        value.selected = torch.arange(8, device=device).repeat(4, 1)
+        value.selected = torch.arange(value.topk, device=device).repeat(value.tokens, 1)
         if version % 2:
             value.selected = value.selected.flip(1).contiguous()
         value.routed = torch.empty_like(value.selected)
