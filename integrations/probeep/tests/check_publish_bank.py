@@ -145,7 +145,6 @@ def publish_bank_contract(candidate_root, output, *, drain_probe=False, side_ste
     executor.runtime, executor.bank_binding = value, binding
     executor.prepared_input = executor.input_workspace = None
     executor.topk_output = SimpleNamespace
-    executor.gpu_replica_cache = None
     executor.quant_info = None
     executor.impl = SimpleNamespace(dispatch_a=lambda source, topk: (source, ),
                                     dispatch_b=lambda source: source,
