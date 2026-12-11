@@ -5,6 +5,33 @@ import torch
 import torch.distributed as dist
 
 
+class PlannerCapacity:
+    """All EP ranks must be able to construct the native planner for this layer."""
+
+    def __init__(self, compiled_rows):
+        self.compiled_rows = compiled_rows
+        self.group_limits = {}
+
+    @staticmethod
+    def scratch_rows(rows, reserve, compiled_rows):
+        if not 0 < rows <= compiled_rows:
+            raise ValueError(f"planner input has {rows} rows, compiled capacity is {compiled_rows}")
+        return min(max(rows, reserve), compiled_rows)
+
+    def admits(self, group, local_rows, *, voted_max=None):
+        if group not in self.group_limits:
+            limit = torch.tensor(self.compiled_rows, device="cpu", dtype=torch.int64)
+            dist.all_reduce(limit, op=dist.ReduceOp.MIN, group=group)
+            self.group_limits[group] = int(limit)
+        if voted_max is None:
+            # The normal layout gate already agrees the maximum actual row count.
+            # Diagnostic configurations without that gate still need rank agreement.
+            rows = torch.tensor(local_rows, device="cpu", dtype=torch.int64)
+            dist.all_reduce(rows, op=dist.ReduceOp.MAX, group=group)
+            voted_max = int(rows)
+        return max(1, voted_max) <= self.group_limits[group]
+
+
 @dataclass(frozen=True)
 class CountsHostHandoff:
     """A completed counts mirror; its producer retains the epoch authority."""
