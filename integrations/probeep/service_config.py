@@ -10,7 +10,19 @@ ROOT = Path(__file__).resolve().parent
 SESSION = "MT_DEEPEP_SESSION_DIR"
 
 
+def checked_server_args(prepare, test_skew):
+
+    def prepare_checked(argv):
+        args = prepare(argv)
+        if (args.ep_dispatch_algorithm == 'fake') != test_skew:
+            raise ValueError('fake expert routing requires explicit --test-skew')
+        return args
+
+    return prepare_checked
+
+
 def configure():
+    skew = None
     session = os.environ.get(SESSION)
     if session:
         # These workers may have had their PROBEEP_* environment filtered.
@@ -19,7 +31,6 @@ def configure():
         if len(sys.argv) < 2 or sys.argv[1] not in ('--probeep', '--baseline'):
             raise SystemExit('usage: launch.py (--probeep | --baseline) <SGLang server arguments>')
         enabled = sys.argv.pop(1) == '--probeep'
-        skew = None
         if sys.argv[1:2] == ['--test-skew']:
             if len(sys.argv) < 3 or not sys.argv[2].isdecimal() or not 0 <= int(sys.argv[2]) <= 100:
                 raise ValueError('--test-skew requires an integer percentage from 0 to 100')
@@ -70,3 +81,4 @@ def configure():
             "SGLANG_ENABLE_COLOCATED_BATCH_GEN": "1"
     }.items():
         os.environ.setdefault(name, value)
+    return skew is not None

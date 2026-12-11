@@ -22,7 +22,7 @@ from . import admission_policy, local_pool_price, host_min
 from . import flat_certificate, once_home, intra_consensus
 from .group_placement import masked_group_impossible
 from . import normal_admission
-from .prefill_metadata import CrossReadinessMetadata, CountsHostHandoff
+from .prefill_metadata import CrossReadinessMetadata, CountsHostHandoff, PlannerCapacity
 from .native_admission import configure_admission
 from . import trace
 from . import hot_gate_ema
@@ -219,6 +219,7 @@ class _NormalLayoutGateDecision:
     diagnostics: dict = field(default_factory=dict)
     _resolved: tuple | None = None
     tokens_consistent: bool = False
+    max_rank_rows: int | None = None
     gate_submit: float = 0.0
     group: object = None
     resolve_wait_ms: float | None = None
@@ -312,7 +313,8 @@ class _NormalLayoutGateDecision:
             # The existing MIN carries all-rank agreement for this layer.
             # A mixed vote (2) retains the planner; never use a local hint.
             self.masked_group_rejected = values[5] == 3
-            self.tokens_consistent = values[1] == -values[2]
+            self.max_rank_rows = -values[2]
+            self.tokens_consistent = values[1] == self.max_rank_rows
             same_batch = values[3] >= 0 and values[3] == -values[4]
             # One MIN carries an all-rank cheap-path AND and exact min/max
             # bounds for tokens and identity. Negation is safe for the declared
@@ -340,7 +342,7 @@ class _NormalLayoutGateDecision:
                 # variance may change execution, never this local diagnostic.
                 self.diagnostics["tokens_per_rank"] = (values[1] if self.tokens_consistent else None)
                 self.diagnostics["token_count_min"] = values[1]
-                self.diagnostics["token_count_max"] = -values[2]
+                self.diagnostics["token_count_max"] = self.max_rank_rows
                 self.diagnostics["gate_protocol"] = "minmax-v2"
                 self.diagnostics["batch_id_min"] = values[3]
                 self.diagnostics["batch_id_max"] = -values[4]
@@ -3497,6 +3499,7 @@ def install(variant):
     print("SGLANG_NORMAL_RECEIVE_CONSUMERS shared_official_and_probeep", flush=True)
     extension_name = os.environ.get("PROBEEP_PLANNER_EXTENSION", "probeep_sglang_top6_cpp")
     kernels = importlib.import_module(extension_name)
+    planner_capacity = PlannerCapacity(kernels.get_planner_config()["max_tokens"]) if variant == "probeep" else None
     benchmark_toggle = None
     if os.environ.get("PROBEEP_BENCH_CONTROL_HOST"):
         from . import benchmark_toggle as benchmark_toggle_module
@@ -3923,6 +3926,7 @@ def install(variant):
         gate_batch_epoch = gate_batch_value
         gate_batch_last_layer = layer_id
         early_pack = None
+        voted_rows = None
         normal_gate_decision = None
         normal_gate_histogram = None
         normal_gate_counts = None
@@ -4075,6 +4079,7 @@ def install(variant):
                 # the buffer at its first consumer below.
                 early_pack = getattr(gate_probe, 'early_pack', None)
                 (cheap_decision, same_batch, normal_gate_histogram, gate_stats) = gate_probe.resolve()
+                voted_rows = gate_probe.max_rank_rows
 
                 def complete_home(output):
                     callback = getattr(gate_probe, 'after_home', None)
@@ -4287,6 +4292,20 @@ def install(variant):
                                      agreed_gate=bool(same_batch and gate_probe.tokens_consistent),
                                      data_group=impl.group,
                                      batch_id=batch_identity))
+        if planner_capacity is not None and not planner_capacity.admits(
+                _normal_gate_control_group(impl.group), hidden_states.size(0), voted_max=voted_rows):
+            drain_normal_cross_publishes(states.values())
+            deactivate_normal_weight_banks(layer)
+            trace.emit("SGLANG_NORMAL_PLANNER_CAPACITY_HOME", {"limit": planner_capacity.compiled_rows}, once=True)
+            if early_pack is not None:
+                return early_pack.official(run_official,
+                                           layer,
+                                           hidden_states,
+                                           topk_output,
+                                           agreed_gate=True,
+                                           data_group=impl.group,
+                                           batch_id=batch_identity)
+            return run_official(layer, hidden_states, topk_output, agreed_gate=True, data_group=impl.group, batch_id=batch_identity)
         empty_rank = hidden_states.size(0) == 0
         runtime_hidden = hidden_states
         runtime_ids = topk_output.topk_ids

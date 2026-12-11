@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -38,15 +39,31 @@ print(os.environ['MT_DEEPEP_SESSION_DIR'])
 
 @pytest.mark.parametrize('mode', ['--probeep', '--baseline'])
 def test_synthetic_routing_requires_cli_opt_in(monkeypatch, mode):
-    from service_config import configure
+    from service_config import checked_server_args, configure
     monkeypatch.delenv('MT_DEEPEP_SESSION_DIR', raising=False)
     monkeypatch.setattr(sys, 'argv', ['launch.py', mode, '--test-skew', '100'])
     with monkeypatch.context() as context:
         context.setattr(os, 'environ', {k: v for k, v in os.environ.items() if not k.startswith('PROBEEP_')})
-        configure()
+        test_skew = configure()
         assert sys.argv[1:] == ['--ep-dispatch-algorithm', 'fake']
+        resolved = SimpleNamespace(ep_dispatch_algorithm='fake')
+        assert checked_server_args(lambda argv: resolved, test_skew)(sys.argv[1:]) is resolved
         assert os.environ['PROBEEP_FAKE_SKEW'] == '100'
         assert (os.environ.get('PROBEEP_NORMAL_PREFILL') == 'probeep') == (mode == '--probeep')
+
+
+@pytest.mark.parametrize('mode', ['--probeep', '--baseline'])
+def test_production_rejects_resolved_fake_route(monkeypatch, mode):
+    from service_config import checked_server_args, configure
+    monkeypatch.setattr(os, 'environ', {k: v for k, v in os.environ.items() if not k.startswith(('PROBEEP_', 'MT_DEEPEP_SESSION'))})
+    monkeypatch.setattr(sys, 'argv', ['launch.py', mode])
+    test_skew = configure()
+    resolved = SimpleNamespace(ep_dispatch_algorithm='fake')
+    parse = checked_server_args(lambda argv: resolved, test_skew)
+    with pytest.raises(ValueError, match='requires explicit --test-skew'):
+        parse(['--config', 'business.yaml'])
+    resolved.ep_dispatch_algorithm = 'static'
+    assert parse(['--config', 'business.yaml']) is resolved
 
 
 def test_cross_selects_world16_surface(monkeypatch):
