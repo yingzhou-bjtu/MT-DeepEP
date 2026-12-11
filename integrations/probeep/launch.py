@@ -8,9 +8,9 @@ import time
 import types
 from pathlib import Path
 
-from service_config import configure
+from service_config import checked_server_args, configure
 
-configure()
+test_skew = configure()
 
 import torch
 import torch_musa  # noqa: F401 - register the PrivateUse1 backend before importing SGLang
@@ -585,4 +585,7 @@ if multiprocessing.current_process().name == "MainProcess":
     _install_nonzero_rank_http_compat()
 
 if __name__ == "__main__" and multiprocessing.current_process().name == "MainProcess":
+    from sglang.srt import server_args
+
+    server_args.prepare_server_args = checked_server_args(server_args.prepare_server_args, test_skew)
     runpy.run_module("sglang.launch_server", run_name="__main__")
