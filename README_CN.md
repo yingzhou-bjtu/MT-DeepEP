@@ -1,5 +1,7 @@
 # DeepEP
 
+[ProbeEP 接入说明](integrations/probeep/README.md)：在 MUSA 上按当前层路由为 SGLang prefill 分流热点专家。默认 DeepEP 路径不变。
+
 ## 依赖
 ### 硬件：
 - 8卡 S5000 服务器
