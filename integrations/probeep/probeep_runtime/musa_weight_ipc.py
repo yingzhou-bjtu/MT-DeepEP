@@ -3,7 +3,7 @@
 import ctypes
 import os
 import socket
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from functools import lru_cache
 
 import torch
@@ -33,6 +33,27 @@ def copy_on_destination_stream(dst, src, stream):
                                                       src.numel() * src.element_size(), stream.musa_stream)
     if status:
         raise RuntimeError(f"musaMemcpyPeerAsync failed: {status}")
+
+
+def _release_unopened(handle):
+    counter, offset = handle.shared_storage_info[4:6]
+    torch.UntypedStorage._release_ipc_counter_musa(counter, offset)
+
+
+def _exchange_ipc_phase(group, world, phase, operation, *args):
+    local_error = None
+    try:
+        message = (None, operation(*args))
+    except Exception as exc:
+        # A local device failure must not skip the rendezvous with healthy peers.
+        local_error = exc
+        message = (type(exc).__name__, None)
+    replies = [None] * world
+    dist.all_gather_object(replies, message, group=group)
+    for rank, (error, _) in enumerate(replies):
+        if error is not None:
+            raise RuntimeError(f'weight IPC {phase} failed on rank {rank}: {error}') from local_error
+    return [payload for _, payload in replies]
 
 
 class PeerStream:
@@ -109,10 +130,10 @@ class ImmutableWeightIPC:
         self.cpu_group = cpu_group
         self.destination_stream_copies = destination_stream_copies
         sliced_by_expert = open_experts is not None
-        host = socket.gethostname()
         # Complete all rank-local input validation before allocating an export credit.
         # Share failures at the same rendezvous so peers never advance alone.
         try:
+            host = socket.gethostname()
             if ranks_per_server <= 0 or self.world % ranks_per_server or home <= 0:
                 raise ValueError('IPC requires complete nodes and positive home count')
             if isolate_peer_streams and destination_stream_copies:
@@ -136,11 +157,12 @@ class ImmutableWeightIPC:
                 if any(e < 0 or e >= home for experts in open_experts.values() for e in experts):
                     raise ValueError('IPC expert slice outside the source home bank')
             banks = tuple((tuple(t.shape[1:]), t.dtype, t.device.type) for t in self.home_weights)
-            protocol = (ranks_per_server, home, sliced_by_expert, destination_stream_copies, isolate_peer_streams, banks)
+            # Reject mixed workers before either wire protocol allocates any credits.
+            protocol = (ranks_per_server, home, sliced_by_expert, destination_stream_copies, isolate_peer_streams, banks, 2)
             request = open_experts if sliced_by_expert else open_sources
             descriptor = (self.rank, host, protocol, request, None)
-        except (TypeError, ValueError, IndexError, AttributeError, OverflowError) as exc:
-            descriptor = (self.rank, host, None, None, str(exc))
+        except Exception as exc:
+            descriptor = (self.rank, None, None, None, str(exc))
         descriptors = [None] * self.world
         dist.all_gather_object(descriptors, descriptor, group=cpu_group)
         for rank, (sender, _hostname, signature, _, error) in enumerate(descriptors):
@@ -154,12 +176,29 @@ class ImmutableWeightIPC:
                for i in range(0, self.world, ranks_per_server)) or len(set(hosts)) != self.world // ranks_per_server:
             raise ValueError('IPC rank grouping does not match host topology')
         consumers = {dst: row[3] for dst, row in enumerate(descriptors) if self.rank in row[3]}
-        consumer_experts = ({dst: request[self.rank] for dst, request in consumers.items()} if sliced_by_expert else {})
+        self.owners_by_expert = sliced_by_expert
+        self.open_experts = open_experts
+        with ExitStack() as rollback:
+            gathered = _exchange_ipc_phase(cpu_group, self.world, 'export', self._export_weights, consumers, rollback)
+            rollback.pop_all()  # Each receiver now owns its fresh export credits.
+            _exchange_ipc_phase(cpu_group, self.world, 'import', self._import_weights, gathered, open_sources, isolate_peer_streams,
+                                rollback)
+            rollback.pop_all()  # close() owns the established mappings and streams.
+        self.closed = False
+
+    def _export_weights(self, consumers, rollback):
+
+        def export(tensor):
+            handle = torch.musa.ipc.export_tensor(tensor)
+            rollback.callback(_release_unopened, handle)
+            return handle
+
+        consumer_experts = ({dst: request[self.rank] for dst, request in consumers.items()} if self.owners_by_expert else {})
         # Each consumer needs its own export/refcounter, even for the same bank.
         # Export only the source-local expert slices this layer can consume.
         # Importing a full home bank per layer consumes enough device virtual
         # address space to OOM after roughly thirty MoE layers.
-        if sliced_by_expert:
+        if self.owners_by_expert:
             requested_experts = sorted({expert for experts in consumer_experts.values() for expert in experts})
             # Export views of the home bank itself.  The consumer recovers the
             # owner base as `slice_ptr - expert * slice_bytes` and rejects
@@ -171,74 +210,86 @@ class ImmutableWeightIPC:
             self.exported_slices = {expert: tuple(tensor[expert] for tensor in self.home_weights) for expert in requested_experts}
             exports = {
                 dst: {
-                    expert: tuple(torch.musa.ipc.export_tensor(tensor) for tensor in self.exported_slices[expert])
+                    expert: tuple(export(tensor) for tensor in self.exported_slices[expert])
                     for expert in consumer_experts.get(dst, ())
                 }
                 for dst in consumers
             }
         else:
             self.exported_slices = {}
-            exports = {dst: [torch.musa.ipc.export_tensor(t) for t in self.home_weights] for dst in consumers}
+            exports = {dst: [export(t) for t in self.home_weights] for dst in consumers}
         self.producer_ready = None
-        if destination_stream_copies:
+        if self.destination_stream_copies:
             # Fence immutable weights on their producer, not a consumer's peer stream.
             self.producer_ready = torch.musa.Event(interprocess=True)
             self.producer_ready.record(torch.musa.current_stream(self.home_weights[0].device))
             exports["producer_ready"] = self.producer_ready.ipc_handle()
-        if destination_stream_copies and sliced_by_expert:
+        if self.destination_stream_copies and self.owners_by_expert:
             exports["producer_uuid"] = str(torch.musa.get_device_properties(self.home_weights[0].device).uuid)
-        gathered = [None] * self.world
-        dist.all_gather_object(gathered, exports, group=cpu_group)
-        if sliced_by_expert:
-            from deep_ep.peer_weights import open_receiver_view
+        return exports
 
-            self.owners = {
-                src: {
-                    expert:
-                    tuple((open_receiver_view(handle, self.replica_weights[0].device, gathered[src]['producer_uuid']
-                                              ) if destination_stream_copies else torch.musa.ipc.open_tensor(handle))
-                          for handle in gathered[src][self.rank][expert])
-                    for expert in open_experts[src]
-                }
-                for src in open_sources
-            }
-        else:
-            self.owners = {src: tuple(torch.musa.ipc.open_tensor(handle) for handle in gathered[src][self.rank]) for src in open_sources}
-        self.owners_by_expert = sliced_by_expert
-        self.open_experts = open_experts
-        self.expert_allowlist = torch.zeros(self.world * home, dtype=torch.bool, device=self.home_weights[0].device)
-        for owner in self.owners:
-            if sliced_by_expert:
-                for expert in open_experts[owner]:
-                    self.expert_allowlist[owner * home + expert] = True
+    def _import_weights(self, gathered, open_sources, isolate_peer_streams, rollback):
+        unopened = {}
+        for src in open_sources:
+            entry = gathered[src][self.rank]
+            for handles in (entry.values() if self.owners_by_expert else (entry, )):
+                unopened.update((id(h), h) for h in handles)
+
+        def consume(handle, src):
+            # An attempted open may already have transferred the credit to a
+            # native storage deleter even if its Python wrapper later raises.
+            del unopened[id(handle)]
+            if self.owners_by_expert and self.destination_stream_copies:
+                owner = open_receiver_view(handle, self.replica_weights[0].device, gathered[src]['producer_uuid'])
             else:
-                self.expert_allowlist[owner * home:(owner + 1) * home] = True
+                owner = torch.musa.ipc.open_tensor(handle)
+            rollback.callback(owner.close)
+            return owner
+
+        try:
+            if self.owners_by_expert and self.destination_stream_copies:
+                from deep_ep.peer_weights import open_receiver_view
+            if self.owners_by_expert:
+                self.owners = {
+                    src: {
+                        expert: tuple(consume(h, src) for h in gathered[src][self.rank][expert])
+                        for expert in self.open_experts[src]
+                    }
+                    for src in open_sources
+                }
+            else:
+                self.owners = {src: tuple(consume(h, src) for h in gathered[src][self.rank]) for src in open_sources}
+        finally:
+            for handle in unopened.values():
+                _release_unopened(handle)
+        self.expert_allowlist = torch.zeros(self.world * self.home, dtype=torch.bool, device=self.home_weights[0].device)
+        for owner in self.owners:
+            if self.owners_by_expert:
+                for expert in self.open_experts[owner]:
+                    self.expert_allowlist[owner * self.home + expert] = True
+            else:
+                self.expert_allowlist[owner * self.home:(owner + 1) * self.home] = True
         self.peer_streams = {}
         self.peer_stream_owners = {}
         self.ready_events = {}
-        if destination_stream_copies:
+        if self.destination_stream_copies:
             for src, handles in self.owners.items():
                 if not handles:
                     continue
                 first = (next(iter(handles.values())) if self.owners_by_expert else handles)
                 self.ready_events[src] = torch.musa.Event.from_ipc_handle(first[0].tensor.device, gathered[src]["producer_ready"])
         if isolate_peer_streams:
-            try:
-                for src, handles in self.owners.items():
-                    if not handles:
-                        continue
-                    first = (next(iter(handles.values())) if self.owners_by_expert else handles)
-                    device = first[0].tensor.device
-                    owner = PeerStream.acquire(device)
-                    self.peer_stream_owners[src] = owner
-                    # Every layer imports its own readiness events before reuse.
-                    owner.stream.wait_stream(torch.musa.current_stream(device))
-                    self.peer_streams[src] = owner.stream
-            except Exception:
-                for owner in self.peer_stream_owners.values():
-                    owner.release()
-                raise
-        self.closed = False
+            for src, handles in self.owners.items():
+                if not handles:
+                    continue
+                first = (next(iter(handles.values())) if self.owners_by_expert else handles)
+                device = first[0].tensor.device
+                owner = PeerStream.acquire(device)
+                rollback.callback(owner.release)
+                self.peer_stream_owners[src] = owner
+                # Every layer imports its own readiness events before reuse.
+                owner.stream.wait_stream(torch.musa.current_stream(device))
+                self.peer_streams[src] = owner.stream
 
     @contextmanager
     def destination_prefetch_stream(self):

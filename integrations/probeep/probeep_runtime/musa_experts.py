@@ -42,7 +42,7 @@ from .expert_migration import (AsyncLag1CrossPlanner, choice_table_device, choic
                                admit_normal_replicas, cross_slot_count, cross_server_enabled, must_publish_cross_server,
                                cross_server_layer_enabled, cross_server_migration_switch, plan_cross_replicas, plan_cross_replicas_device)
 
-from .prefill_metadata import CrossReadinessMetadata, CountsHostHandoff, read_planner_metadata
+from .prefill_metadata import CrossReadinessMetadata, CountsHostHandoff, PlannerCapacity, read_planner_metadata
 from .native_admission import configure_admission
 from .frame_observations import QualifiedFrameCosts
 from .proposal_reuse import (normal_proposal_key, take_normal_proposal, capture_normal_proposal)
@@ -498,10 +498,8 @@ class MusaExpertRuntime:
         # Scratch capacity reuse is independent of whether placement is replanned.
         self.fixed_planner = planner_extension is not None and (ffn_mode == "fp8" or replan_interval > 1)
         if planner_extension is not None:
-            configured_capacity = (int(os.environ.get("PROBEEP_MUSA_PLANNER_CAPACITY", "2048")) if self.fixed_planner else tokens)
-            if configured_capacity < tokens:
-                configured_capacity = tokens
-            self.planner_capacity = configured_capacity
+            reserve = int(os.environ.get("PROBEEP_MUSA_PLANNER_CAPACITY", "2048")) if self.fixed_planner else tokens
+            self.planner_capacity = PlannerCapacity.scratch_rows(tokens, reserve, planner_extension.get_planner_config()["max_tokens"])
             if self.fixed_planner:
                 self.planner_selected = torch.full((self.planner_capacity, topk), -1, dtype=torch.int64, device=self.device)
                 self.planner_routed = torch.empty_like(self.planner_selected)
