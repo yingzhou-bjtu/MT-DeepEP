@@ -1,0 +1,3 @@
+// MUSA compatibility shim for the libcu++ style include path.
+#pragma once
+#include <musa/std/functional>
