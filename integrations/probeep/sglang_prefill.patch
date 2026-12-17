@@ -1,0 +1,79 @@
+diff --git a/python/sglang/srt/disaggregation/prefill.py b/python/sglang/srt/disaggregation/prefill.py
+--- a/python/sglang/srt/disaggregation/prefill.py
++++ b/python/sglang/srt/disaggregation/prefill.py
+@@ -725,6 +725,42 @@
+                 self.disagg_prefill_bootstrap_queue.pop_bootstrapped()
+             )
+
++            if self.waiting_queue:
++                _recent_prefix(self, self.waiting_queue)
++            if (self.waiting_queue and self.chunked_req is None and self.last_batch is None and not self.gracefully_exit):
++                import time
++                before = len(self.waiting_queue)
++                if (self.waiting_queue[0]._rv_hit and before <= 2 and getattr(self, "_rv_burst", 0) > 0
++                        and getattr(self, "_rv_waited", None) != self.waiting_queue[0].rid):
++                    self._rv_waited = self.waiting_queue[0].rid
++                    quiet = 0
++                    for poll in range(20):
++                        prior = len(self.waiting_queue)
++                        time.sleep(0.005)
++                        self.ingest_requests()
++                        if self._engine_paused or self.gracefully_exit:
++                            break
++                        self.waiting_queue.extend(self.disagg_prefill_bootstrap_queue.pop_bootstrapped())
++                        _recent_prefix(self, self.waiting_queue)
++                        now = len(self.waiting_queue)
++                        quiet = quiet + 1 if now == prior else 0
++                        if poll == 1 and now - before < 2:
++                            break
++                        if now <= before or quiet >= 2 or (quiet and now - before < 3):
++                            break
++                    if self.gracefully_exit:
++                        break
++                    if self._engine_paused:
++                        self._record_scheduler_state_for_paused_engine()
++                        continue
++                    if len(self.waiting_queue) - before < 2:
++                        self._rv_burst = 0
++                    if self.disagg_prefill_bootstrap_queue.tp_rank == 0:
++                        print("MT_BURST", before, len(self.waiting_queue), flush=True)
++                self._rv_burst = 8 if len(self.waiting_queue) > 2 else max(0, getattr(self, "_rv_burst", 0) - 1)
++            elif len(self.waiting_queue) > 2:
++                self._rv_burst = 8
++
+             # Get the next batch to run
+             plan = self.get_next_disagg_prefill_batch_to_run(
+                 running_batch=self.running_batch, last_batch=self.last_batch
+@@ -1804,3 +1840,32 @@
+             req.time_stats.set_wait_queue_entry_time()
+             req.arrival_processed_tokens = self.processed_tokens_counter
+             self.waiting_queue.insert(0, req)
++
++
++def _recent_prefix(self, requests):
++    """Hint only, never an authorization to read, allocate or share KV pages."""
++    from array import array
++    from collections import OrderedDict
++    from hashlib import blake2b
++
++    seen = getattr(self, "_rv_seen", None)
++    if seen is None:
++        self._rv_seen = seen = OrderedDict()
++    for req in requests:
++        if getattr(req, "_rv_checked", False):
++            continue
++        req._rv_checked = True
++        req._rv_hit = False
++        ids = req.origin_input_ids
++        if len(ids) < 512:
++            continue
++        # Power-of-two prefix checkpoints survive appends crossing a boundary.
++        checkpoint = 1 << (len(ids).bit_length() - 1)
++        data = memoryview(array("i", ids[:checkpoint]))
++        for length in (checkpoint, checkpoint // 2):
++            key = (getattr(req, "extra_key", None), blake2b(data[:length], digest_size=16).digest())
++            req._rv_hit |= key in seen
++            seen[key] = None
++            seen.move_to_end(key)
++            if len(seen) > 1024:
++                seen.popitem(last=False)
